@@ -8,13 +8,13 @@
 
 #include "schema_generated.h"
 
+#include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <cstdint>
-#include <fstream>
 
 namespace tvm {
 namespace relax {
@@ -101,15 +101,6 @@ std::string DLDataTypeToTFLiteType(const DLDataType& dtype) {
 }
 
 std::string NormalizePrimExprString(const std::string& s) {
-  // TVM may print static integer shape dims as:
-  //
-  //   T.int64(1)
-  //   T.int32(4)
-  //
-  // For pseudo TFLite graph, we want:
-  //
-  //   1
-  //   4
   if (s.rfind("T.int64(", 0) == 0 && !s.empty() && s.back() == ')') {
     return s.substr(8, s.size() - 9);
   }
@@ -182,6 +173,131 @@ LiteRTTensorMeta GetTensorMetaFromExpr(const Expr& expr) {
   return meta;
 }
 
+std::vector<int32_t> ParseStaticShapeString(const std::string& shape) {
+  std::vector<int32_t> result;
+
+  if (shape.size() < 2 || shape.front() != '[' || shape.back() != ']') {
+    return result;
+  }
+
+  std::string inside = shape.substr(1, shape.size() - 2);
+  std::stringstream ss(inside);
+  std::string item;
+
+  while (std::getline(ss, item, ',')) {
+    try {
+      result.push_back(static_cast<int32_t>(std::stoi(item)));
+    } catch (...) {
+      std::cerr << "[LiteRTCompiler] warning: cannot parse shape dim: "
+                << item << std::endl;
+    }
+  }
+
+  return result;
+}
+
+std::vector<int32_t> ToInt32Vector(const std::vector<int>& input) {
+  std::vector<int32_t> output;
+  output.reserve(input.size());
+
+  for (int value : input) {
+    output.push_back(static_cast<int32_t>(value));
+  }
+
+  return output;
+}
+
+tflite::TensorType StringToTFLiteTensorType(const std::string& dtype) {
+  if (dtype == "FLOAT32") {
+    return tflite::TensorType::FLOAT32;
+  }
+
+  if (dtype == "FLOAT16") {
+    return tflite::TensorType::FLOAT16;
+  }
+
+  if (dtype == "INT32") {
+    return tflite::TensorType::INT32;
+  }
+
+  if (dtype == "INT64") {
+    return tflite::TensorType::INT64;
+  }
+
+  if (dtype == "INT8") {
+    return tflite::TensorType::INT8;
+  }
+
+  if (dtype == "UINT8") {
+    return tflite::TensorType::UINT8;
+  }
+
+  if (dtype == "BOOL") {
+    return tflite::TensorType::BOOL;
+  }
+
+  std::cerr << "[LiteRTCompiler] warning: unsupported tensor dtype: "
+            << dtype << ", fallback to FLOAT32" << std::endl;
+
+  return tflite::TensorType::FLOAT32;
+}
+
+tflite::BuiltinOperator StringToTFLiteBuiltinOperator(const std::string& op_name) {
+  if (op_name == "ADD") {
+    return tflite::BuiltinOperator::ADD;
+  }
+
+  if (op_name == "MUL") {
+    return tflite::BuiltinOperator::MUL;
+  }
+
+  if (op_name == "RELU") {
+    return tflite::BuiltinOperator::RELU;
+  }
+
+  std::cerr << "[LiteRTCompiler] warning: unsupported builtin op: "
+            << op_name << ", fallback to CUSTOM" << std::endl;
+
+  return tflite::BuiltinOperator::CUSTOM;
+}
+
+struct LiteRTBuiltinOptionsInfo {
+  tflite::BuiltinOptions type;
+  flatbuffers::Offset<void> options;
+};
+
+LiteRTBuiltinOptionsInfo CreateBuiltinOptions(
+    flatbuffers::FlatBufferBuilder& builder,
+    const std::string& op_name) {
+  if (op_name == "ADD") {
+    auto add_options = tflite::CreateAddOptions(
+        builder,
+        tflite::ActivationFunctionType::NONE);
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::AddOptions,
+        add_options.Union(),
+    };
+  }
+
+  if (op_name == "MUL") {
+    auto mul_options = tflite::CreateMulOptions(
+        builder,
+        tflite::ActivationFunctionType::NONE);
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::MulOptions,
+        mul_options.Union(),
+    };
+  }
+
+  // RELU does not need builtin options.
+  return LiteRTBuiltinOptionsInfo{
+      tflite::BuiltinOptions::NONE,
+      flatbuffers::Offset<void>(),
+  };
+}
+
 class LiteRTGraphSerializer : public ExprVisitor {
  public:
   explicit LiteRTGraphSerializer(const ffi::Map<Var, Expr>& bindings)
@@ -204,12 +320,6 @@ class LiteRTGraphSerializer : public ExprVisitor {
   }
 
   void VisitExpr_(const CallNode* call_node) final {
-    // In a Codegen="litert" region, calls to composite functions look like:
-    //
-    //   lv = gv(x, y)
-    //   out = gv1(lv)
-    //
-    // Here, call_node->op is a VarNode.
     if (const auto* var_node = call_node->op.as<VarNode>()) {
       Var fn_var = GetRef<Var>(var_node);
 
@@ -316,6 +426,135 @@ class LiteRTGraphSerializer : public ExprVisitor {
     std::cerr << std::endl;
   }
 
+  void WriteDebugTFLiteFile(const std::string& file_path) const {
+    flatbuffers::FlatBufferBuilder builder(1024);
+
+    std::vector<flatbuffers::Offset<tflite::Buffer>> buffer_offsets;
+
+    // Buffer #0 is the empty buffer used by normal non-constant tensors.
+    buffer_offsets.push_back(tflite::CreateBuffer(builder));
+
+    auto buffers = builder.CreateVector(buffer_offsets);
+
+    std::vector<flatbuffers::Offset<tflite::Tensor>> tensor_offsets;
+
+    for (const auto& tensor : tensors_) {
+      std::vector<int32_t> shape = ParseStaticShapeString(tensor.shape);
+
+      auto shape_vec = builder.CreateVector(shape);
+      auto tensor_name = builder.CreateString(tensor.name);
+
+      tflite::TensorType tensor_type =
+          StringToTFLiteTensorType(tensor.dtype);
+
+      auto tensor_offset = tflite::CreateTensor(
+          builder,
+          shape_vec,
+          tensor_type,
+          0,
+          tensor_name);
+
+      tensor_offsets.push_back(tensor_offset);
+    }
+
+    auto tensors = builder.CreateVector(tensor_offsets);
+
+    std::vector<flatbuffers::Offset<tflite::OperatorCode>> op_code_offsets;
+
+    for (const auto& op_code : operator_codes_) {
+      tflite::BuiltinOperator builtin_op =
+          StringToTFLiteBuiltinOperator(op_code.tflite_builtin_name);
+
+      auto op_code_offset = tflite::CreateOperatorCode(
+          builder,
+          static_cast<int8_t>(builtin_op),
+          0,
+          1,
+          builtin_op);
+
+      op_code_offsets.push_back(op_code_offset);
+    }
+
+    auto operator_codes = builder.CreateVector(op_code_offsets);
+
+    std::vector<flatbuffers::Offset<tflite::Operator>> operator_offsets;
+
+    for (const auto& op : operators_) {
+      std::vector<int32_t> input_tensors = ToInt32Vector(op.input_tensors);
+      std::vector<int32_t> output_tensors = ToInt32Vector(op.output_tensors);
+
+      auto inputs = builder.CreateVector(input_tensors);
+      auto outputs = builder.CreateVector(output_tensors);
+
+      LiteRTBuiltinOptionsInfo builtin_options =
+          CreateBuiltinOptions(builder, op.tflite_builtin_name);
+
+      auto operator_offset = tflite::CreateOperator(
+          builder,
+          static_cast<uint32_t>(op.operator_code_index),
+          inputs,
+          outputs,
+          builtin_options.type,
+          builtin_options.options);
+
+      operator_offsets.push_back(operator_offset);
+    }
+
+    auto operators = builder.CreateVector(operator_offsets);
+
+    std::vector<int32_t> model_inputs = ToInt32Vector(model_inputs_);
+    std::vector<int32_t> model_outputs = ToInt32Vector(model_outputs_);
+
+    auto inputs = builder.CreateVector(model_inputs);
+    auto outputs = builder.CreateVector(model_outputs);
+
+    auto subgraph_name = builder.CreateString("main");
+
+    auto subgraph = tflite::CreateSubGraph(
+        builder,
+        tensors,
+        inputs,
+        outputs,
+        operators,
+        subgraph_name);
+
+    std::vector<flatbuffers::Offset<tflite::SubGraph>> subgraph_offsets;
+    subgraph_offsets.push_back(subgraph);
+
+    auto subgraphs = builder.CreateVector(subgraph_offsets);
+
+    auto description =
+        builder.CreateString("TVM LiteRT BYOC debug model");
+
+    auto model = tflite::CreateModel(
+        builder,
+        3,
+        operator_codes,
+        subgraphs,
+        description,
+        buffers);
+
+    tflite::FinishModelBuffer(builder, model);
+
+    std::ofstream ofs(file_path, std::ios::binary);
+    if (!ofs) {
+      std::cerr << "[LiteRTCompiler] failed to open file for writing: "
+                << file_path << std::endl;
+      return;
+    }
+
+    ofs.write(
+        reinterpret_cast<const char*>(builder.GetBufferPointer()),
+        builder.GetSize());
+
+    ofs.close();
+
+    std::cerr << "[LiteRTCompiler] wrote debug TFLite model: "
+              << file_path
+              << " (" << builder.GetSize() << " bytes)"
+              << std::endl;
+  }
+
  private:
   int CreateTensor(
       const std::string& name,
@@ -344,33 +583,17 @@ class LiteRTGraphSerializer : public ExprVisitor {
   }
 
   int GetTensorForExpr(const Expr& expr) {
-    // If this exact Expr already has a tensor id, return it.
     auto it = tensor_ids_.find(static_cast<const void*>(expr.get()));
     if (it != tensor_ids_.end()) {
       return it->second;
     }
 
-    // If expr is a SeqExpr, the actual returned value is seq->body.
-    //
-    // Example:
-    //   with R.dataflow():
-    //     lv = ...
-    //     gv = ...
-    //     R.output(gv)
-    //   return gv
     if (const auto* seq_node = expr.as<SeqExprNode>()) {
       int tensor_id = GetTensorForExpr(seq_node->body);
       tensor_ids_[static_cast<const void*>(expr.get())] = tensor_id;
       return tensor_id;
     }
 
-    // If expr is a Var, check whether it is bound to another Expr.
-    //
-    // Example:
-    //   lv = gv(x, y)
-    //   gv_1 = gv1(lv)
-    //
-    // Then lv should map to the output tensor of gv(x, y).
     if (const auto* var_node = expr.as<VarNode>()) {
       Var var = GetRef<Var>(var_node);
 
@@ -378,11 +601,6 @@ class LiteRTGraphSerializer : public ExprVisitor {
       if (bind_it != bindings_.end()) {
         Expr bound_expr = (*bind_it).second;
 
-        // Skip local function bindings:
-        //
-        //   gv = @R.function ...
-        //
-        // Those are functions, not tensors.
         if (!bound_expr.as<FunctionNode>()) {
           int tensor_id = GetTensorForExpr(bound_expr);
           tensor_ids_[static_cast<const void*>(expr.get())] = tensor_id;
@@ -391,7 +609,6 @@ class LiteRTGraphSerializer : public ExprVisitor {
       }
     }
 
-    // Fallback. Ideally we should not hit this for simple add+relu case.
     LiteRTTensorMeta meta = GetTensorMetaFromExpr(expr);
 
     std::ostringstream os;
@@ -427,6 +644,96 @@ class LiteRTGraphSerializer : public ExprVisitor {
   std::unordered_map<const void*, int> tensor_ids_;
 };
 
+class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
+ public:
+  LiteRTRuntimeModuleNode() = default;
+
+  const char* kind() const final { return "litert"; }
+
+  int GetPropertyMask() const final {
+    return ffi::Module::kRunnable | ffi::Module::kBinarySerializable;
+  }
+
+  ffi::Bytes SaveToBytes() const final {
+    std::ostringstream os;
+    os << symbol_name_ << "\n";
+    os << tflite_path_ << "\n";
+
+    std::string data = os.str();
+
+    std::cerr << "[LiteRTRuntime] SaveToBytes"
+              << ", symbol=" << symbol_name_
+              << ", tflite_path=" << tflite_path_
+              << std::endl;
+
+    return ffi::Bytes(data);
+  }
+
+  ffi::Optional<ffi::Function> GetFunction(const ffi::String& name) final {
+    std::string func_name = name.operator std::string();
+
+    if (func_name == "get_symbol") {
+      return ffi::Function(
+          [symbol_name = symbol_name_](
+              ffi::PackedArgs args,
+              ffi::Any* rv) {
+            std::cerr << "[LiteRTRuntime] get_symbol -> "
+                      << symbol_name << std::endl;
+
+            *rv = ffi::String(symbol_name);
+          });
+    }
+
+    if (func_name != symbol_name_) {
+      return ffi::Optional<ffi::Function>();
+    }
+
+    return ffi::Function(
+        [func_name, tflite_path = tflite_path_](
+            ffi::PackedArgs args,
+            ffi::Any* rv) {
+          std::cerr << "[LiteRTRuntime] called function: "
+                    << func_name << std::endl;
+
+          std::cerr << "[LiteRTRuntime] tflite path: "
+                    << tflite_path << std::endl;
+
+          std::cerr << "[LiteRTRuntime] number of args: "
+                    << args.size() << std::endl;
+
+          // Current dummy runtime:
+          // args[0] = input x
+          // args[1] = input y
+          // args[2] = output tensor
+        });
+  }
+
+  std::string symbol_name_;
+  std::string tflite_path_;
+};
+
+ffi::Module LiteRTRuntimeModuleLoadFromBytes(const ffi::Bytes& bytes) {
+  std::string data = bytes.operator std::string();
+
+  std::stringstream ss(data);
+  std::string symbol_name;
+  std::string tflite_path;
+
+  std::getline(ss, symbol_name);
+  std::getline(ss, tflite_path);
+
+  std::cerr << "[LiteRTRuntime] LoadFromBytes"
+            << ", symbol=" << symbol_name
+            << ", tflite_path=" << tflite_path
+            << std::endl;
+
+  auto runtime_node = ffi::make_object<LiteRTRuntimeModuleNode>();
+  runtime_node->symbol_name_ = symbol_name;
+  runtime_node->tflite_path_ = tflite_path;
+
+  return ffi::Module(runtime_node);
+}
+
 ffi::Array<ffi::Module> LiteRTCompiler(
     ffi::Array<Function> functions,
     ffi::Map<ffi::String, ffi::Any> options,
@@ -434,11 +741,14 @@ ffi::Array<ffi::Module> LiteRTCompiler(
   std::cerr << "[LiteRTCompiler] called" << std::endl;
   std::cerr << "[LiteRTCompiler] number of functions: "
             << functions.size() << std::endl;
+
   std::cerr << "[LiteRTCompiler] TFLite schema enum check: "
-          << "ADD=" << static_cast<int>(tflite::BuiltinOperator::ADD)
-          << ", RELU=" << static_cast<int>(tflite::BuiltinOperator::RELU)
-          << ", FLOAT32=" << static_cast<int>(tflite::TensorType::FLOAT32)
-          << std::endl;
+            << "ADD=" << static_cast<int>(tflite::BuiltinOperator::ADD)
+            << ", RELU=" << static_cast<int>(tflite::BuiltinOperator::RELU)
+            << ", FLOAT32=" << static_cast<int>(tflite::TensorType::FLOAT32)
+            << std::endl;
+
+  ffi::Array<ffi::Module> compiled_functions;
 
   for (size_t i = 0; i < functions.size(); ++i) {
     std::cerr << "[LiteRTCompiler] function index: " << i << std::endl;
@@ -452,15 +762,37 @@ ffi::Array<ffi::Module> LiteRTCompiler(
     serializer.VisitExpr(func->body);
     serializer.FinalizeOutputs(func);
     serializer.DumpPseudoTFLiteGraph();
+
+    std::ostringstream debug_tflite_path;
+    debug_tflite_path << "/tmp/tvm_litert_debug_model_" << i << ".tflite";
+    serializer.WriteDebugTFLiteFile(debug_tflite_path.str());
+
+    std::string symbol_name = "fused_relax_add_relax_nn_relu_litert";
+
+    auto global_symbol = func->GetAttr<ffi::String>("global_symbol");
+    if (global_symbol.has_value()) {
+      symbol_name = global_symbol.value().operator std::string();
+    }
+
+    std::cerr << "[LiteRTCompiler] runtime symbol: "
+              << symbol_name << std::endl;
+
+    auto runtime_node = ffi::make_object<LiteRTRuntimeModuleNode>();
+    runtime_node->symbol_name_ = symbol_name;
+    runtime_node->tflite_path_ = debug_tflite_path.str();
+
+    compiled_functions.push_back(ffi::Module(runtime_node));
   }
 
-  ffi::Array<ffi::Module> compiled_functions;
   return compiled_functions;
 }
 
 TVM_FFI_STATIC_INIT_BLOCK() {
   namespace refl = tvm::ffi::reflection;
-  refl::GlobalDef().def("relax.ext.litert", LiteRTCompiler);
+
+  refl::GlobalDef()
+      .def("relax.ext.litert", LiteRTCompiler)
+      .def("ffi.Module.load_from_bytes.litert", LiteRTRuntimeModuleLoadFromBytes);
 }
 
 }  // namespace contrib
