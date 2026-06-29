@@ -5,13 +5,24 @@
 #include <tvm/relax/expr.h>
 #include <tvm/relax/expr_functor.h>
 #include <tvm/relax/type.h>
+#include <tvm/runtime/tensor.h>
+
+#include "litert/c/litert_common.h"
+#include "litert/c/litert_environment.h"
+#include "litert/c/litert_model.h"
+#include "litert/c/litert_options.h"
+#include "litert/c/litert_compiled_model.h"
+#include "litert/c/litert_tensor_buffer.h"
 
 #include "schema_generated.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -291,7 +302,6 @@ LiteRTBuiltinOptionsInfo CreateBuiltinOptions(
     };
   }
 
-  // RELU does not need builtin options.
   return LiteRTBuiltinOptionsInfo{
       tflite::BuiltinOptions::NONE,
       flatbuffers::Offset<void>(),
@@ -644,6 +654,443 @@ class LiteRTGraphSerializer : public ExprVisitor {
   std::unordered_map<const void*, int> tensor_ids_;
 };
 
+int64_t GetTensorNumElements(const runtime::Tensor& tensor) {
+  int64_t n = 1;
+
+  for (int i = 0; i < tensor->ndim; ++i) {
+    n *= tensor->shape[i];
+  }
+
+  return n;
+}
+
+void CheckCPUFloat32Tensor(const runtime::Tensor& tensor, const std::string& name) {
+  if (tensor->device.device_type != kDLCPU) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] " << name << " is not on CPU";
+    throw std::runtime_error(os.str());
+  }
+
+  if (!(tensor->dtype.code == kDLFloat &&
+        tensor->dtype.bits == 32 &&
+        tensor->dtype.lanes == 1)) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] " << name << " is not float32";
+    throw std::runtime_error(os.str());
+  }
+}
+
+const float* GetConstFloatData(const runtime::Tensor& tensor) {
+  const char* base = static_cast<const char*>(tensor->data);
+  return reinterpret_cast<const float*>(base + tensor->byte_offset);
+}
+
+float* GetMutableFloatData(const runtime::Tensor& tensor) {
+  char* base = static_cast<char*>(tensor->data);
+  return reinterpret_cast<float*>(base + tensor->byte_offset);
+}
+
+void RunDebugReluAdd(ffi::PackedArgs args) {
+  if (args.size() != 3) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] expected 3 args, got " << args.size();
+    throw std::runtime_error(os.str());
+  }
+
+  runtime::Tensor x = args[0].cast<runtime::Tensor>();
+  runtime::Tensor y = args[1].cast<runtime::Tensor>();
+  runtime::Tensor out = args[2].cast<runtime::Tensor>();
+
+  CheckCPUFloat32Tensor(x, "x");
+  CheckCPUFloat32Tensor(y, "y");
+  CheckCPUFloat32Tensor(out, "out");
+
+  int64_t x_numel = GetTensorNumElements(x);
+  int64_t y_numel = GetTensorNumElements(y);
+  int64_t out_numel = GetTensorNumElements(out);
+
+  if (x_numel != y_numel || x_numel != out_numel) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] tensor size mismatch: "
+       << "x=" << x_numel
+       << ", y=" << y_numel
+       << ", out=" << out_numel;
+    throw std::runtime_error(os.str());
+  }
+
+  const float* x_data = GetConstFloatData(x);
+  const float* y_data = GetConstFloatData(y);
+  float* out_data = GetMutableFloatData(out);
+
+  for (int64_t i = 0; i < out_numel; ++i) {
+    out_data[i] = std::max(x_data[i] + y_data[i], 0.0f);
+  }
+
+  std::cerr << "[LiteRTRuntime] debug relu(add) finished, numel="
+            << out_numel << std::endl;
+}
+
+void CheckLiteRtStatus(LiteRtStatus status, const std::string& what) {
+  if (status != kLiteRtStatusOk) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] " << what
+       << " failed, LiteRtStatus=" << static_cast<int>(status);
+    throw std::runtime_error(os.str());
+  }
+}
+
+LiteRtSubgraph GetLiteRTMainSubgraph(LiteRtModel model) {
+  LiteRtParamIndex main_subgraph_index = 0;
+  CheckLiteRtStatus(
+      LiteRtGetMainModelSubgraphIndex(model, &main_subgraph_index),
+      "LiteRtGetMainModelSubgraphIndex");
+
+  LiteRtSubgraph subgraph = nullptr;
+  CheckLiteRtStatus(
+      LiteRtGetModelSubgraph(model, main_subgraph_index, &subgraph),
+      "LiteRtGetModelSubgraph");
+
+  return subgraph;
+}
+
+LiteRtRankedTensorType GetLiteRTInputTensorType(
+    LiteRtModel model,
+    LiteRtParamIndex input_index) {
+  LiteRtSubgraph subgraph = GetLiteRTMainSubgraph(model);
+
+  LiteRtTensor tensor = nullptr;
+  CheckLiteRtStatus(
+      LiteRtGetSubgraphInput(subgraph, input_index, &tensor),
+      "LiteRtGetSubgraphInput");
+
+  LiteRtRankedTensorType tensor_type;
+  CheckLiteRtStatus(
+      LiteRtGetRankedTensorType(tensor, &tensor_type),
+      "LiteRtGetRankedTensorType(input)");
+
+  return tensor_type;
+}
+
+LiteRtRankedTensorType GetLiteRTOutputTensorType(
+    LiteRtModel model,
+    LiteRtParamIndex output_index) {
+  LiteRtSubgraph subgraph = GetLiteRTMainSubgraph(model);
+
+  LiteRtTensor tensor = nullptr;
+  CheckLiteRtStatus(
+      LiteRtGetSubgraphOutput(subgraph, output_index, &tensor),
+      "LiteRtGetSubgraphOutput");
+
+  LiteRtRankedTensorType tensor_type;
+  CheckLiteRtStatus(
+      LiteRtGetRankedTensorType(tensor, &tensor_type),
+      "LiteRtGetRankedTensorType(output)");
+
+  return tensor_type;
+}
+
+LiteRtTensorBuffer CreateLiteRTInputBufferFromTVMTensor(
+    LiteRtEnvironment env,
+    LiteRtCompiledModel compiled_model,
+    LiteRtModel model,
+    LiteRtParamIndex input_index,
+    const runtime::Tensor& tvm_tensor) {
+  CheckCPUFloat32Tensor(tvm_tensor, "LiteRT input");
+
+  int64_t numel = GetTensorNumElements(tvm_tensor);
+  const float* src_data = GetConstFloatData(tvm_tensor);
+
+  LiteRtTensorBufferRequirements requirements = nullptr;
+  CheckLiteRtStatus(
+      LiteRtGetCompiledModelInputBufferRequirements(
+          compiled_model,
+          /*signature_index=*/0,
+          input_index,
+          &requirements),
+      "LiteRtGetCompiledModelInputBufferRequirements");
+
+  LiteRtRankedTensorType tensor_type =
+      GetLiteRTInputTensorType(model, input_index);
+
+  LiteRtTensorBuffer buffer = nullptr;
+  CheckLiteRtStatus(
+      LiteRtCreateManagedTensorBufferFromRequirements(
+          env,
+          &tensor_type,
+          requirements,
+          &buffer),
+      "LiteRtCreateManagedTensorBufferFromRequirements(input)");
+
+  size_t packed_size = 0;
+  CheckLiteRtStatus(
+      LiteRtGetTensorBufferPackedSize(buffer, &packed_size),
+      "LiteRtGetTensorBufferPackedSize(input)");
+
+  size_t required_size = static_cast<size_t>(numel) * sizeof(float);
+  if (packed_size < required_size) {
+    LiteRtDestroyTensorBuffer(buffer);
+
+    std::ostringstream os;
+    os << "[LiteRTRuntime] LiteRT input buffer too small: packed_size="
+       << packed_size << ", required_size=" << required_size;
+    throw std::runtime_error(os.str());
+  }
+
+  void* dst_ptr = nullptr;
+  CheckLiteRtStatus(
+      LiteRtLockTensorBuffer(
+          buffer,
+          &dst_ptr,
+          kLiteRtTensorBufferLockModeWrite),
+      "LiteRtLockTensorBuffer(input)");
+
+  std::memcpy(dst_ptr, src_data, required_size);
+
+  CheckLiteRtStatus(
+      LiteRtUnlockTensorBuffer(buffer),
+      "LiteRtUnlockTensorBuffer(input)");
+
+  std::cerr << "[LiteRTRuntime] copied TVM input "
+            << static_cast<int>(input_index)
+            << " to LiteRT input buffer, numel="
+            << numel << std::endl;
+
+  return buffer;
+}
+
+LiteRtTensorBuffer CreateLiteRTOutputBuffer(
+    LiteRtEnvironment env,
+    LiteRtCompiledModel compiled_model,
+    LiteRtModel model,
+    LiteRtParamIndex output_index) {
+  LiteRtTensorBufferRequirements requirements = nullptr;
+  CheckLiteRtStatus(
+      LiteRtGetCompiledModelOutputBufferRequirements(
+          compiled_model,
+          /*signature_index=*/0,
+          output_index,
+          &requirements),
+      "LiteRtGetCompiledModelOutputBufferRequirements");
+
+  LiteRtRankedTensorType tensor_type =
+      GetLiteRTOutputTensorType(model, output_index);
+
+  LiteRtTensorBuffer buffer = nullptr;
+  CheckLiteRtStatus(
+      LiteRtCreateManagedTensorBufferFromRequirements(
+          env,
+          &tensor_type,
+          requirements,
+          &buffer),
+      "LiteRtCreateManagedTensorBufferFromRequirements(output)");
+
+  return buffer;
+}
+
+void CopyLiteRTOutputBufferToTVMTensor(
+    LiteRtTensorBuffer litert_buffer,
+    const runtime::Tensor& tvm_output) {
+  CheckCPUFloat32Tensor(tvm_output, "out");
+
+  int64_t out_numel = GetTensorNumElements(tvm_output);
+  size_t required_size = static_cast<size_t>(out_numel) * sizeof(float);
+
+  size_t packed_size = 0;
+  CheckLiteRtStatus(
+      LiteRtGetTensorBufferPackedSize(litert_buffer, &packed_size),
+      "LiteRtGetTensorBufferPackedSize(output)");
+
+  if (packed_size < required_size) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] LiteRT output buffer too small: packed_size="
+       << packed_size << ", required_size=" << required_size;
+    throw std::runtime_error(os.str());
+  }
+
+  void* src_ptr = nullptr;
+  CheckLiteRtStatus(
+      LiteRtLockTensorBuffer(
+          litert_buffer,
+          &src_ptr,
+          kLiteRtTensorBufferLockModeRead),
+      "LiteRtLockTensorBuffer(output)");
+
+  const float* litert_out_data = static_cast<const float*>(src_ptr);
+  float* tvm_out_data = GetMutableFloatData(tvm_output);
+
+  std::cerr << "[LiteRTRuntime] LiteRT output before copy: [";
+  for (int64_t i = 0; i < out_numel; ++i) {
+    if (i != 0) {
+      std::cerr << ", ";
+    }
+    std::cerr << litert_out_data[i];
+  }
+  std::cerr << "]" << std::endl;
+
+  std::memcpy(tvm_out_data, litert_out_data, required_size);
+
+  CheckLiteRtStatus(
+      LiteRtUnlockTensorBuffer(litert_buffer),
+      "LiteRtUnlockTensorBuffer(output)");
+
+  std::cerr << "[LiteRTRuntime] copied LiteRT output back to TVM output tensor, numel="
+            << out_numel << std::endl;
+}
+
+void RunLiteRTCompiledModelFloat32(ffi::PackedArgs args,
+                                   const std::string& tflite_path) {
+  if (args.size() != 3) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] LiteRT MVP expects 3 args: x, y, out, got "
+       << args.size();
+    throw std::runtime_error(os.str());
+  }
+
+  runtime::Tensor x = args[0].cast<runtime::Tensor>();
+  runtime::Tensor y = args[1].cast<runtime::Tensor>();
+  runtime::Tensor out = args[2].cast<runtime::Tensor>();
+
+  CheckCPUFloat32Tensor(x, "x");
+  CheckCPUFloat32Tensor(y, "y");
+  CheckCPUFloat32Tensor(out, "out");
+
+  int64_t x_numel = GetTensorNumElements(x);
+  int64_t y_numel = GetTensorNumElements(y);
+  int64_t out_numel = GetTensorNumElements(out);
+
+  if (x_numel != y_numel || x_numel != out_numel) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] LiteRT MVP expects x/y/out to have same numel: "
+       << "x=" << x_numel
+       << ", y=" << y_numel
+       << ", out=" << out_numel;
+    throw std::runtime_error(os.str());
+  }
+
+  std::cerr << "[LiteRTRuntime] invoking real LiteRT runtime, tflite_path="
+            << tflite_path << std::endl;
+
+  LiteRtEnvironment env = nullptr;
+  LiteRtModel model = nullptr;
+  LiteRtOptions options = nullptr;
+  LiteRtCompiledModel compiled_model = nullptr;
+  LiteRtTensorBuffer input_buffers[2] = {nullptr, nullptr};
+  LiteRtTensorBuffer output_buffers[1] = {nullptr};
+
+  try {
+    CheckLiteRtStatus(
+        LiteRtCreateEnvironment(
+            /*num_options=*/0,
+            /*options=*/nullptr,
+            &env),
+        "LiteRtCreateEnvironment");
+
+    CheckLiteRtStatus(
+        LiteRtCreateModelFromFile(
+            env,
+            tflite_path.c_str(),
+            &model),
+        "LiteRtCreateModelFromFile");
+
+    CheckLiteRtStatus(
+        LiteRtCreateOptions(&options),
+        "LiteRtCreateOptions");
+
+    CheckLiteRtStatus(
+        LiteRtSetOptionsHardwareAccelerators(
+            options,
+            kLiteRtHwAcceleratorCpu),
+        "LiteRtSetOptionsHardwareAccelerators(CPU)");
+
+    CheckLiteRtStatus(
+        LiteRtCreateCompiledModel(
+            env,
+            model,
+            options,
+            &compiled_model),
+        "LiteRtCreateCompiledModel");
+
+    input_buffers[0] = CreateLiteRTInputBufferFromTVMTensor(
+        env,
+        compiled_model,
+        model,
+        /*input_index=*/0,
+        x);
+
+    input_buffers[1] = CreateLiteRTInputBufferFromTVMTensor(
+        env,
+        compiled_model,
+        model,
+        /*input_index=*/1,
+        y);
+
+    output_buffers[0] = CreateLiteRTOutputBuffer(
+        env,
+        compiled_model,
+        model,
+        /*output_index=*/0);
+
+    CheckLiteRtStatus(
+        LiteRtRunCompiledModel(
+            compiled_model,
+            /*signature_index=*/0,
+            /*num_input_buffers=*/2,
+            input_buffers,
+            /*num_output_buffers=*/1,
+            output_buffers),
+        "LiteRtRunCompiledModel");
+
+    CopyLiteRTOutputBufferToTVMTensor(output_buffers[0], out);
+  } catch (...) {
+    if (output_buffers[0] != nullptr) {
+      LiteRtDestroyTensorBuffer(output_buffers[0]);
+    }
+    if (input_buffers[1] != nullptr) {
+      LiteRtDestroyTensorBuffer(input_buffers[1]);
+    }
+    if (input_buffers[0] != nullptr) {
+      LiteRtDestroyTensorBuffer(input_buffers[0]);
+    }
+    if (compiled_model != nullptr) {
+      LiteRtDestroyCompiledModel(compiled_model);
+    }
+    if (options != nullptr) {
+      LiteRtDestroyOptions(options);
+    }
+    if (model != nullptr) {
+      LiteRtDestroyModel(model);
+    }
+    if (env != nullptr) {
+      LiteRtDestroyEnvironment(env);
+    }
+    throw;
+  }
+
+  if (output_buffers[0] != nullptr) {
+    LiteRtDestroyTensorBuffer(output_buffers[0]);
+  }
+  if (input_buffers[1] != nullptr) {
+    LiteRtDestroyTensorBuffer(input_buffers[1]);
+  }
+  if (input_buffers[0] != nullptr) {
+    LiteRtDestroyTensorBuffer(input_buffers[0]);
+  }
+  if (compiled_model != nullptr) {
+    LiteRtDestroyCompiledModel(compiled_model);
+  }
+  if (options != nullptr) {
+    LiteRtDestroyOptions(options);
+  }
+  if (model != nullptr) {
+    LiteRtDestroyModel(model);
+  }
+  if (env != nullptr) {
+    LiteRtDestroyEnvironment(env);
+  }
+
+  std::cerr << "[LiteRTRuntime] real LiteRT invocation finished" << std::endl;
+}
+
 class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
  public:
   LiteRTRuntimeModuleNode() = default;
@@ -701,10 +1148,22 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
           std::cerr << "[LiteRTRuntime] number of args: "
                     << args.size() << std::endl;
 
-          // Current dummy runtime:
-          // args[0] = input x
-          // args[1] = input y
-          // args[2] = output tensor
+          // Debug implementation:
+          //
+          // Because Relax uses call_dps_packed, the output tensor is passed
+          // as the last argument.
+          //
+          // args[0] = x
+          // args[1] = y
+          // args[2] = out
+          //
+          // For now, manually compute:
+          // out = relu(x + y)
+          //
+          // Later this will be replaced by:
+          // TVM tensor -> LiteRT input -> LiteRT invoke -> TVM output.
+          // RunDebugReluAdd(args);
+          RunLiteRTCompiledModelFloat32(args, tflite_path);
         });
   }
 
