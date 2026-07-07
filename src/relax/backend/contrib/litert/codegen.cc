@@ -939,43 +939,84 @@ void CopyLiteRTOutputBufferToTVMTensor(
 
 void RunLiteRTCompiledModelFloat32(ffi::PackedArgs args,
                                    const std::string& tflite_path) {
-  if (args.size() != 3) {
+  if (args.size() < 2) {
     std::ostringstream os;
-    os << "[LiteRTRuntime] LiteRT MVP expects 3 args: x, y, out, got "
-       << args.size();
+    os << "[LiteRTRuntime] LiteRT runtime expects at least 2 args: "
+       << "input(s), output, got " << args.size();
     throw std::runtime_error(os.str());
   }
 
-  runtime::Tensor x = args[0].cast<runtime::Tensor>();
-  runtime::Tensor y = args[1].cast<runtime::Tensor>();
-  runtime::Tensor out = args[2].cast<runtime::Tensor>();
+  const int num_inputs = static_cast<int>(args.size()) - 1;
+  const int num_outputs = 1;
 
-  CheckCPUFloat32Tensor(x, "x");
-  CheckCPUFloat32Tensor(y, "y");
+  std::vector<runtime::Tensor> input_tensors;
+  input_tensors.reserve(num_inputs);
+
+  for (int i = 0; i < num_inputs; ++i) {
+    runtime::Tensor input = args[i].cast<runtime::Tensor>();
+
+    std::ostringstream name;
+    name << "input_" << i;
+    CheckCPUFloat32Tensor(input, name.str());
+
+    input_tensors.push_back(input);
+  }
+
+  runtime::Tensor out = args[args.size() - 1].cast<runtime::Tensor>();
   CheckCPUFloat32Tensor(out, "out");
 
-  int64_t x_numel = GetTensorNumElements(x);
-  int64_t y_numel = GetTensorNumElements(y);
-  int64_t out_numel = GetTensorNumElements(out);
+  std::cerr << "[LiteRTRuntime] invoking real LiteRT runtime"
+            << ", tflite_path=" << tflite_path
+            << ", num_inputs=" << num_inputs
+            << ", num_outputs=" << num_outputs
+            << std::endl;
 
-  if (x_numel != y_numel || x_numel != out_numel) {
-    std::ostringstream os;
-    os << "[LiteRTRuntime] LiteRT MVP expects x/y/out to have same numel: "
-       << "x=" << x_numel
-       << ", y=" << y_numel
-       << ", out=" << out_numel;
-    throw std::runtime_error(os.str());
+  for (int i = 0; i < num_inputs; ++i) {
+    std::cerr << "[LiteRTRuntime] TVM input " << i
+              << " numel=" << GetTensorNumElements(input_tensors[i])
+              << std::endl;
   }
 
-  std::cerr << "[LiteRTRuntime] invoking real LiteRT runtime, tflite_path="
-            << tflite_path << std::endl;
+  std::cerr << "[LiteRTRuntime] TVM output numel="
+            << GetTensorNumElements(out)
+            << std::endl;
 
   LiteRtEnvironment env = nullptr;
   LiteRtModel model = nullptr;
   LiteRtOptions options = nullptr;
   LiteRtCompiledModel compiled_model = nullptr;
-  LiteRtTensorBuffer input_buffers[2] = {nullptr, nullptr};
-  LiteRtTensorBuffer output_buffers[1] = {nullptr};
+
+  std::vector<LiteRtTensorBuffer> input_buffers(
+      static_cast<size_t>(num_inputs), nullptr);
+  std::vector<LiteRtTensorBuffer> output_buffers(
+      static_cast<size_t>(num_outputs), nullptr);
+
+  auto cleanup = [&]() {
+    for (LiteRtTensorBuffer buffer : output_buffers) {
+      if (buffer != nullptr) {
+        LiteRtDestroyTensorBuffer(buffer);
+      }
+    }
+
+    for (LiteRtTensorBuffer buffer : input_buffers) {
+      if (buffer != nullptr) {
+        LiteRtDestroyTensorBuffer(buffer);
+      }
+    }
+
+    if (compiled_model != nullptr) {
+      LiteRtDestroyCompiledModel(compiled_model);
+    }
+    if (options != nullptr) {
+      LiteRtDestroyOptions(options);
+    }
+    if (model != nullptr) {
+      LiteRtDestroyModel(model);
+    }
+    if (env != nullptr) {
+      LiteRtDestroyEnvironment(env);
+    }
+  };
 
   try {
     CheckLiteRtStatus(
@@ -1010,19 +1051,18 @@ void RunLiteRTCompiledModelFloat32(ffi::PackedArgs args,
             &compiled_model),
         "LiteRtCreateCompiledModel");
 
-    input_buffers[0] = CreateLiteRTInputBufferFromTVMTensor(
-        env,
-        compiled_model,
-        model,
-        /*input_index=*/0,
-        x);
+    for (int i = 0; i < num_inputs; ++i) {
+      input_buffers[static_cast<size_t>(i)] =
+          CreateLiteRTInputBufferFromTVMTensor(
+              env,
+              compiled_model,
+              model,
+              static_cast<LiteRtParamIndex>(i),
+              input_tensors[static_cast<size_t>(i)]);
 
-    input_buffers[1] = CreateLiteRTInputBufferFromTVMTensor(
-        env,
-        compiled_model,
-        model,
-        /*input_index=*/1,
-        y);
+      std::cerr << "[LiteRTRuntime] created LiteRT input buffer "
+                << i << std::endl;
+    }
 
     output_buffers[0] = CreateLiteRTOutputBuffer(
         env,
@@ -1030,65 +1070,29 @@ void RunLiteRTCompiledModelFloat32(ffi::PackedArgs args,
         model,
         /*output_index=*/0);
 
+    std::cerr << "[LiteRTRuntime] created LiteRT output buffer 0"
+              << std::endl;
+
     CheckLiteRtStatus(
         LiteRtRunCompiledModel(
             compiled_model,
             /*signature_index=*/0,
-            /*num_input_buffers=*/2,
-            input_buffers,
-            /*num_output_buffers=*/1,
-            output_buffers),
+            static_cast<LiteRtParamIndex>(num_inputs),
+            input_buffers.data(),
+            static_cast<LiteRtParamIndex>(num_outputs),
+            output_buffers.data()),
         "LiteRtRunCompiledModel");
 
     CopyLiteRTOutputBufferToTVMTensor(output_buffers[0], out);
   } catch (...) {
-    if (output_buffers[0] != nullptr) {
-      LiteRtDestroyTensorBuffer(output_buffers[0]);
-    }
-    if (input_buffers[1] != nullptr) {
-      LiteRtDestroyTensorBuffer(input_buffers[1]);
-    }
-    if (input_buffers[0] != nullptr) {
-      LiteRtDestroyTensorBuffer(input_buffers[0]);
-    }
-    if (compiled_model != nullptr) {
-      LiteRtDestroyCompiledModel(compiled_model);
-    }
-    if (options != nullptr) {
-      LiteRtDestroyOptions(options);
-    }
-    if (model != nullptr) {
-      LiteRtDestroyModel(model);
-    }
-    if (env != nullptr) {
-      LiteRtDestroyEnvironment(env);
-    }
+    cleanup();
     throw;
   }
 
-  if (output_buffers[0] != nullptr) {
-    LiteRtDestroyTensorBuffer(output_buffers[0]);
-  }
-  if (input_buffers[1] != nullptr) {
-    LiteRtDestroyTensorBuffer(input_buffers[1]);
-  }
-  if (input_buffers[0] != nullptr) {
-    LiteRtDestroyTensorBuffer(input_buffers[0]);
-  }
-  if (compiled_model != nullptr) {
-    LiteRtDestroyCompiledModel(compiled_model);
-  }
-  if (options != nullptr) {
-    LiteRtDestroyOptions(options);
-  }
-  if (model != nullptr) {
-    LiteRtDestroyModel(model);
-  }
-  if (env != nullptr) {
-    LiteRtDestroyEnvironment(env);
-  }
+  cleanup();
 
-  std::cerr << "[LiteRTRuntime] real LiteRT invocation finished" << std::endl;
+  std::cerr << "[LiteRTRuntime] real LiteRT invocation finished"
+            << std::endl;
 }
 
 class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
