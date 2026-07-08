@@ -15,12 +15,35 @@ from tvm.ir import IRModule
 from tvm.relax.dpl.pattern import (
     DFPattern,
     is_op,
+    is_const,
     wildcard,
 )
 from tvm.relax.transform import FuseOpsByPattern, MergeCompositeFunctions
 
 from ..pattern_registry import get_patterns_with_prefix, register_patterns
 
+def _binary_const_rhs_pattern(pattern_name: str, relax_op_name: str):
+    """Create pattern for binary op with constant RHS.
+
+    Example:
+        relax.add(x, const)
+    """
+    x = wildcard()
+    c = is_const()
+    pattern = is_op(relax_op_name)(x, c)
+    return (pattern_name, pattern, {})
+
+
+def _binary_const_lhs_pattern(pattern_name: str, relax_op_name: str):
+    """Create pattern for binary op with constant LHS.
+
+    Example:
+        relax.add(const, x)
+    """
+    c = is_const()
+    x = wildcard()
+    pattern = is_op(relax_op_name)(c, x)
+    return (pattern_name, pattern, {})
 
 def _binary_pattern(pattern_name: str, relax_op_name: str):
     """Create a binary Relax op pattern.
@@ -47,6 +70,11 @@ def _unary_pattern(pattern_name: str, relax_op_name: str):
 
 register_patterns(
     [
+        _binary_const_rhs_pattern("litert.add_const_rhs", "relax.add"),
+        _binary_const_lhs_pattern("litert.add_const_lhs", "relax.add"),
+        _binary_const_rhs_pattern("litert.mul_const_rhs", "relax.multiply"),
+        _binary_const_lhs_pattern("litert.mul_const_lhs", "relax.multiply"),
+
         _binary_pattern("litert.add", "relax.add"),
         _binary_pattern("litert.mul", "relax.multiply"),
         _unary_pattern("litert.relu", "relax.nn.relu"),
@@ -76,7 +104,7 @@ def partition_for_litert(mod: IRModule) -> IRModule:
 
     mod = FuseOpsByPattern(
         patterns,
-        bind_constants=False,
+        bind_constants=True,
         annotate_codegen=False,
     )(mod)
 

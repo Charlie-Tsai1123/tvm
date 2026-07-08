@@ -36,6 +36,11 @@ struct LiteRTTensorInfo {
   std::string name;
   std::string shape;
   std::string dtype;
+  int buffer_index;
+};
+
+struct LiteRTBufferInfo {
+  std::vector<uint8_t> data;
 };
 
 struct LiteRTTensorMeta {
@@ -57,11 +62,15 @@ struct LiteRTOperatorInfo {
 };
 
 std::string MapCompositeToTFLiteBuiltin(const std::string& composite_name) {
-  if (composite_name == "litert.add") {
+  if (composite_name == "litert.add" ||
+    composite_name == "litert.add_const_rhs" ||
+    composite_name == "litert.add_const_lhs") {
     return "ADD";
   }
 
-  if (composite_name == "litert.mul") {
+  if (composite_name == "litert.mul" ||
+      composite_name == "litert.mul_const_rhs" ||
+      composite_name == "litert.mul_const_lhs") {
     return "MUL";
   }
 
@@ -182,6 +191,71 @@ LiteRTTensorMeta GetTensorMetaFromExpr(const Expr& expr) {
   }
 
   return meta;
+}
+
+std::string ShapeToStringFromRuntimeTensor(const runtime::Tensor& tensor) {
+  std::ostringstream os;
+  os << "[";
+
+  for (int i = 0; i < tensor->ndim; ++i) {
+    if (i != 0) {
+      os << ", ";
+    }
+    os << tensor->shape[i];
+  }
+
+  os << "]";
+  return os.str();
+}
+
+LiteRTTensorMeta GetTensorMetaFromRuntimeTensor(
+    const runtime::Tensor& tensor) {
+  LiteRTTensorMeta meta;
+  meta.shape = ShapeToStringFromRuntimeTensor(tensor);
+  meta.dtype = DLDataTypeToTFLiteType(tensor->dtype);
+  return meta;
+}
+
+int64_t GetRuntimeTensorNumElements(const runtime::Tensor& tensor) {
+  int64_t n = 1;
+
+  for (int i = 0; i < tensor->ndim; ++i) {
+    n *= tensor->shape[i];
+  }
+
+  return n;
+}
+
+size_t GetDLDataTypeSizeBytes(const DLDataType& dtype) {
+  if (dtype.bits % 8 != 0) {
+    std::ostringstream os;
+    os << "[LiteRTCompiler] unsupported dtype bit width: "
+       << static_cast<int>(dtype.bits);
+    throw std::runtime_error(os.str());
+  }
+
+  return static_cast<size_t>(dtype.bits / 8) *
+         static_cast<size_t>(dtype.lanes);
+}
+
+size_t GetRuntimeTensorNumBytes(const runtime::Tensor& tensor) {
+  return static_cast<size_t>(GetRuntimeTensorNumElements(tensor)) *
+         GetDLDataTypeSizeBytes(tensor->dtype);
+}
+
+std::vector<uint8_t> CopyRuntimeTensorBytes(
+    const runtime::Tensor& tensor) {
+  if (tensor->device.device_type != kDLCPU) {
+    throw std::runtime_error(
+        "[LiteRTCompiler] constant tensor must be on CPU");
+  }
+
+  size_t num_bytes = GetRuntimeTensorNumBytes(tensor);
+  const char* base = static_cast<const char*>(tensor->data);
+  const uint8_t* src =
+      reinterpret_cast<const uint8_t*>(base + tensor->byte_offset);
+
+  return std::vector<uint8_t>(src, src + num_bytes);
 }
 
 std::vector<int32_t> ParseStaticShapeString(const std::string& shape) {
@@ -311,7 +385,10 @@ LiteRTBuiltinOptionsInfo CreateBuiltinOptions(
 class LiteRTGraphSerializer : public ExprVisitor {
  public:
   explicit LiteRTGraphSerializer(const ffi::Map<Var, Expr>& bindings)
-      : bindings_(bindings) {}
+      : bindings_(bindings) {
+    // Buffer #0 is the empty buffer used by normal non-constant tensors.
+    buffers_.push_back(LiteRTBufferInfo{});
+  }
 
   void InitFunctionInputs(const Function& func) {
     for (size_t i = 0; i < func->params.size(); ++i) {
@@ -348,7 +425,10 @@ class LiteRTGraphSerializer : public ExprVisitor {
             int operator_code_index = GetOrCreateOperatorCode(builtin_name);
 
             std::vector<int> input_tensor_ids;
-            for (const Expr& arg : call_node->args) {
+            std::vector<Expr> primitive_args =
+                GetCompositePrimitiveCallArgs(fn, call_node);
+
+            for (const Expr& arg : primitive_args) {
               input_tensor_ids.push_back(GetTensorForExpr(arg));
             }
 
@@ -394,7 +474,15 @@ class LiteRTGraphSerializer : public ExprVisitor {
                 << ": " << tensor.name
                 << ", shape=" << tensor.shape
                 << ", dtype=" << tensor.dtype
+                << ", buffer=" << tensor.buffer_index
                 << std::endl;
+    }
+
+    std::cerr << "[LiteRTCompiler] pseudo TFLite buffers" << std::endl;
+    for (size_t i = 0; i < buffers_.size(); ++i) {
+      std::cerr << "  buffer #" << i
+                << ": " << buffers_[i].data.size()
+                << " bytes" << std::endl;
     }
 
     std::cerr << "[LiteRTCompiler] pseudo TFLite model inputs: ";
@@ -441,8 +529,14 @@ class LiteRTGraphSerializer : public ExprVisitor {
 
     std::vector<flatbuffers::Offset<tflite::Buffer>> buffer_offsets;
 
-    // Buffer #0 is the empty buffer used by normal non-constant tensors.
-    buffer_offsets.push_back(tflite::CreateBuffer(builder));
+    for (const auto& buffer_info : buffers_) {
+      if (buffer_info.data.empty()) {
+        buffer_offsets.push_back(tflite::CreateBuffer(builder));
+      } else {
+        auto data = builder.CreateVector(buffer_info.data);
+        buffer_offsets.push_back(tflite::CreateBuffer(builder, data));
+      }
+    }
 
     auto buffers = builder.CreateVector(buffer_offsets);
 
@@ -461,7 +555,7 @@ class LiteRTGraphSerializer : public ExprVisitor {
           builder,
           shape_vec,
           tensor_type,
-          0,
+          static_cast<uint32_t>(tensor.buffer_index),
           tensor_name);
 
       tensor_offsets.push_back(tensor_offset);
@@ -566,13 +660,103 @@ class LiteRTGraphSerializer : public ExprVisitor {
   }
 
  private:
+  class PrimitiveCallArgCollector : public ExprVisitor {
+   public:
+    void VisitExpr_(const CallNode* call_node) final {
+      if (found_) {
+        return;
+      }
+
+      // Inside a Composite function, the real primitive op is usually a
+      // Relax Op call, e.g. relax.add / relax.multiply / relax.nn.relu.
+      // Local calls use VarNode as call_node->op, so skip those and keep
+      // traversing. The first non-Var call is the primitive op we need.
+      if (!call_node->op.as<VarNode>()) {
+        for (const Expr& arg : call_node->args) {
+          args_.push_back(arg);
+        }
+        found_ = true;
+        return;
+      }
+
+      ExprVisitor::VisitExpr_(call_node);
+    }
+
+    bool found() const { return found_; }
+
+    const std::vector<Expr>& args() const { return args_; }
+
+   private:
+    bool found_{false};
+    std::vector<Expr> args_;
+  };
+
+  Expr ResolveCompositeInnerArg(
+      const Expr& inner_arg,
+      const std::unordered_map<const void*, Expr>& param_to_outer_arg) {
+    if (const auto* var_node = inner_arg.as<VarNode>()) {
+      auto it = param_to_outer_arg.find(static_cast<const void*>(var_node));
+      if (it != param_to_outer_arg.end()) {
+        return it->second;
+      }
+    }
+
+    return inner_arg;
+  }
+
+  std::vector<Expr> GetCompositePrimitiveCallArgs(
+      const Function& composite_func,
+      const CallNode* outer_call_node) {
+    std::unordered_map<const void*, Expr> param_to_outer_arg;
+
+    size_t num_params = composite_func->params.size();
+    size_t num_args = outer_call_node->args.size();
+    size_t n = std::min(num_params, num_args);
+
+    for (size_t i = 0; i < n; ++i) {
+      Var param = composite_func->params[i];
+      param_to_outer_arg[static_cast<const void*>(param.get())] =
+          outer_call_node->args[i];
+    }
+
+    PrimitiveCallArgCollector collector;
+    collector.VisitExpr(composite_func->body);
+
+    if (!collector.found()) {
+      std::vector<Expr> fallback;
+      for (const Expr& arg : outer_call_node->args) {
+        fallback.push_back(arg);
+      }
+      return fallback;
+    }
+
+    std::vector<Expr> resolved_args;
+    for (const Expr& inner_arg : collector.args()) {
+      resolved_args.push_back(
+          ResolveCompositeInnerArg(inner_arg, param_to_outer_arg));
+    }
+
+    return resolved_args;
+  }
+
   int CreateTensor(
       const std::string& name,
       const std::string& shape = "?",
-      const std::string& dtype = "UNKNOWN") {
+      const std::string& dtype = "UNKNOWN",
+      int buffer_index = 0) {
     int id = static_cast<int>(tensors_.size());
-    tensors_.push_back(LiteRTTensorInfo{id, name, shape, dtype});
+    tensors_.push_back(
+        LiteRTTensorInfo{id, name, shape, dtype, buffer_index});
     return id;
+  }
+
+  int CreateBufferFromConstantTensor(const runtime::Tensor& tensor) {
+    LiteRTBufferInfo buffer;
+    buffer.data = CopyRuntimeTensorBytes(tensor);
+
+    int buffer_index = static_cast<int>(buffers_.size());
+    buffers_.push_back(std::move(buffer));
+    return buffer_index;
   }
 
   int GetOrCreateOperatorCode(const std::string& builtin_name) {
@@ -596,6 +780,43 @@ class LiteRTGraphSerializer : public ExprVisitor {
     auto it = tensor_ids_.find(static_cast<const void*>(expr.get()));
     if (it != tensor_ids_.end()) {
       return it->second;
+    }
+
+    if (const auto* constant_node = expr.as<ConstantNode>()) {
+      runtime::Tensor data = constant_node->data;
+
+      LiteRTTensorMeta meta = GetTensorMetaFromExpr(expr);
+      LiteRTTensorMeta data_meta = GetTensorMetaFromRuntimeTensor(data);
+
+      if (meta.shape == "?" || meta.shape == "unknown_shape_expr") {
+        meta.shape = data_meta.shape;
+      }
+      if (meta.dtype == "UNKNOWN") {
+        meta.dtype = data_meta.dtype;
+      }
+
+      int buffer_index = CreateBufferFromConstantTensor(data);
+
+      std::ostringstream name;
+      name << "constant_" << buffer_index;
+
+      int tensor_id = CreateTensor(
+          name.str(),
+          meta.shape,
+          meta.dtype,
+          buffer_index);
+
+      tensor_ids_[static_cast<const void*>(expr.get())] = tensor_id;
+
+      std::cerr << "[LiteRTCompiler] created constant tensor #"
+                << tensor_id
+                << ", buffer=" << buffer_index
+                << ", shape=" << meta.shape
+                << ", dtype=" << meta.dtype
+                << ", bytes=" << buffers_[buffer_index].data.size()
+                << std::endl;
+
+      return tensor_id;
     }
 
     if (const auto* seq_node = expr.as<SeqExprNode>()) {
@@ -645,6 +866,7 @@ class LiteRTGraphSerializer : public ExprVisitor {
   ffi::Map<Var, Expr> bindings_;
 
   std::vector<LiteRTTensorInfo> tensors_;
+  std::vector<LiteRTBufferInfo> buffers_;
   std::vector<LiteRTOperatorCodeInfo> operator_codes_;
   std::vector<LiteRTOperatorInfo> operators_;
   std::vector<int> model_inputs_;
@@ -1152,21 +1374,9 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
           std::cerr << "[LiteRTRuntime] number of args: "
                     << args.size() << std::endl;
 
-          // Debug implementation:
-          //
-          // Because Relax uses call_dps_packed, the output tensor is passed
+          // Run the generated .tflite model through LiteRT C API.
+          // Because Relax uses call_dps_packed, TVM passes the output tensor
           // as the last argument.
-          //
-          // args[0] = x
-          // args[1] = y
-          // args[2] = out
-          //
-          // For now, manually compute:
-          // out = relu(x + y)
-          //
-          // Later this will be replaced by:
-          // TVM tensor -> LiteRT input -> LiteRT invoke -> TVM output.
-          // RunDebugReluAdd(args);
           RunLiteRTCompiledModelFloat32(args, tflite_path);
         });
   }
@@ -1205,6 +1415,24 @@ ffi::Array<ffi::Module> LiteRTCompiler(
   std::cerr << "[LiteRTCompiler] number of functions: "
             << functions.size() << std::endl;
 
+  std::cerr << "[LiteRTCompiler] constant_names size: "
+            << constant_names.size() << std::endl;
+
+  for (const auto& kv : constant_names) {
+    Constant constant = kv.first;
+    ffi::String name = kv.second;
+
+    runtime::Tensor data = constant->data;
+
+    std::cerr << "[LiteRTCompiler] constant name: "
+              << name.operator std::string()
+              << ", ndim=" << data->ndim
+              << ", dtype_code=" << static_cast<int>(data->dtype.code)
+              << ", dtype_bits=" << static_cast<int>(data->dtype.bits)
+              << ", dtype_lanes=" << static_cast<int>(data->dtype.lanes)
+              << std::endl;
+  }
+
   std::cerr << "[LiteRTCompiler] TFLite schema enum check: "
             << "ADD=" << static_cast<int>(tflite::BuiltinOperator::ADD)
             << ", RELU=" << static_cast<int>(tflite::BuiltinOperator::RELU)
@@ -1217,6 +1445,14 @@ ffi::Array<ffi::Module> LiteRTCompiler(
     std::cerr << "[LiteRTCompiler] function index: " << i << std::endl;
 
     Function func = functions[i];
+
+    std::cerr << "[LiteRTCompiler] function params:" << std::endl;
+    for (size_t param_index = 0; param_index < func->params.size(); ++param_index) {
+      Var param = func->params[param_index];
+      std::cerr << "  param #" << param_index
+                << ": " << param->name_hint()
+                << std::endl;
+    }
 
     auto bindings = AnalyzeVar2Value(func);
 
