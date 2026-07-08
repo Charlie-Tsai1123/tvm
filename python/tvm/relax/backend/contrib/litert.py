@@ -79,9 +79,12 @@ register_patterns(
         _binary_const_lhs_pattern("litert.add_const_lhs", "relax.add"),
         _binary_const_rhs_pattern("litert.mul_const_rhs", "relax.multiply"),
         _binary_const_lhs_pattern("litert.mul_const_lhs", "relax.multiply"),
+        _binary_const_rhs_pattern("litert.matmul_const_rhs", "relax.matmul"),
+        _binary_const_lhs_pattern("litert.matmul_const_lhs", "relax.matmul"),
 
         _binary_pattern("litert.add", "relax.add"),
         _binary_pattern("litert.mul", "relax.multiply"),
+        _binary_pattern("litert.matmul", "relax.matmul"),
         _unary_pattern("litert.relu", "relax.nn.relu"),
     ]
 )

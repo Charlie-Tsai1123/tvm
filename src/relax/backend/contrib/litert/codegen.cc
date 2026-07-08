@@ -74,6 +74,12 @@ std::string MapCompositeToTFLiteBuiltin(const std::string& composite_name) {
     return "MUL";
   }
 
+  if (composite_name == "litert.matmul" ||
+      composite_name == "litert.matmul_const_rhs" ||
+      composite_name == "litert.matmul_const_lhs") {
+    return "BATCH_MATMUL";
+  }
+
   if (composite_name == "litert.relu") {
     return "RELU";
   }
@@ -336,6 +342,10 @@ tflite::BuiltinOperator StringToTFLiteBuiltinOperator(const std::string& op_name
     return tflite::BuiltinOperator::MUL;
   }
 
+  if (op_name == "BATCH_MATMUL") {
+    return tflite::BuiltinOperator::BATCH_MATMUL;
+  }
+
   if (op_name == "RELU") {
     return tflite::BuiltinOperator::RELU;
   }
@@ -373,6 +383,20 @@ LiteRTBuiltinOptionsInfo CreateBuiltinOptions(
     return LiteRTBuiltinOptionsInfo{
         tflite::BuiltinOptions::MulOptions,
         mul_options.Union(),
+    };
+  }
+
+  if (op_name == "BATCH_MATMUL") {
+    auto batch_matmul_options = tflite::CreateBatchMatMulOptions(
+        builder,
+        false,  // adj_x
+        false,  // adj_y
+        false   // asymmetric_quantize_inputs
+    );
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::BatchMatMulOptions,
+        batch_matmul_options.Union(),
     };
   }
 
@@ -1435,6 +1459,8 @@ ffi::Array<ffi::Module> LiteRTCompiler(
 
   std::cerr << "[LiteRTCompiler] TFLite schema enum check: "
             << "ADD=" << static_cast<int>(tflite::BuiltinOperator::ADD)
+            << ", MUL=" << static_cast<int>(tflite::BuiltinOperator::MUL)
+            << ", BATCH_MATMUL=" << static_cast<int>(tflite::BuiltinOperator::BATCH_MATMUL)
             << ", RELU=" << static_cast<int>(tflite::BuiltinOperator::RELU)
             << ", FLOAT32=" << static_cast<int>(tflite::TensorType::FLOAT32)
             << std::endl;
