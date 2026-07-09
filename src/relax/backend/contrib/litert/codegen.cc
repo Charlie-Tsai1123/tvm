@@ -288,6 +288,45 @@ std::vector<int32_t> ParseStaticShapeString(const std::string& shape) {
   return result;
 }
 
+bool IsSupportedStaticShapeString(const std::string& shape) {
+  std::vector<int32_t> dims = ParseStaticShapeString(shape);
+
+  // This LiteRT BYOC MVP currently supports only non-scalar static tensors.
+  if (dims.empty()) {
+    return false;
+  }
+
+  for (int32_t dim : dims) {
+    if (dim <= 0) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+void CheckSupportedTensorMeta(
+    const LiteRTTensorMeta& meta,
+    const std::string& context) {
+  if (meta.dtype != "FLOAT32") {
+    std::ostringstream os;
+    os << "[LiteRTCompiler] unsupported tensor dtype in "
+       << context
+       << ": expected FLOAT32, got "
+       << meta.dtype;
+    throw std::runtime_error(os.str());
+  }
+
+  if (!IsSupportedStaticShapeString(meta.shape)) {
+    std::ostringstream os;
+    os << "[LiteRTCompiler] unsupported tensor shape in "
+       << context
+       << ": expected non-scalar static shape, got "
+       << meta.shape;
+    throw std::runtime_error(os.str());
+  }
+}
+
 std::vector<int32_t> ToInt32Vector(const std::vector<int>& input) {
   std::vector<int32_t> output;
   output.reserve(input.size());
@@ -328,10 +367,10 @@ tflite::TensorType StringToTFLiteTensorType(const std::string& dtype) {
     return tflite::TensorType::BOOL;
   }
 
-  std::cerr << "[LiteRTCompiler] warning: unsupported tensor dtype: "
-            << dtype << ", fallback to FLOAT32" << std::endl;
-
-  return tflite::TensorType::FLOAT32;
+  std::ostringstream os;
+  os << "[LiteRTCompiler] unsupported TFLite tensor dtype: "
+     << dtype;
+  throw std::runtime_error(os.str());
 }
 
 tflite::BuiltinOperator StringToTFLiteBuiltinOperator(const std::string& op_name) {
@@ -777,6 +816,12 @@ class LiteRTGraphSerializer : public ExprVisitor {
       const std::string& shape = "?",
       const std::string& dtype = "UNKNOWN",
       int buffer_index = 0) {
+    LiteRTTensorMeta meta;
+    meta.shape = shape;
+    meta.dtype = dtype;
+
+    CheckSupportedTensorMeta(meta, "tensor '" + name + "'");
+
     int id = static_cast<int>(tensors_.size());
     tensors_.push_back(
         LiteRTTensorInfo{id, name, shape, dtype, buffer_index});
