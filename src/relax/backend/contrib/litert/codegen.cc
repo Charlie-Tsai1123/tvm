@@ -549,7 +549,7 @@ class LiteRTGraphSerializer : public ExprVisitor {
     std::cerr << std::endl;
   }
 
-  void WriteDebugTFLiteFile(const std::string& file_path) const {
+  std::vector<uint8_t> BuildTFLiteModelBytes() const {
     flatbuffers::FlatBufferBuilder builder(1024);
 
     std::vector<flatbuffers::Offset<tflite::Buffer>> buffer_offsets;
@@ -653,7 +653,7 @@ class LiteRTGraphSerializer : public ExprVisitor {
     auto subgraphs = builder.CreateVector(subgraph_offsets);
 
     auto description =
-        builder.CreateString("TVM LiteRT BYOC debug model");
+        builder.CreateString("TVM LiteRT BYOC model");
 
     auto model = tflite::CreateModel(
         builder,
@@ -665,6 +665,14 @@ class LiteRTGraphSerializer : public ExprVisitor {
 
     tflite::FinishModelBuffer(builder, model);
 
+    const uint8_t* begin = builder.GetBufferPointer();
+    const uint8_t* end = begin + builder.GetSize();
+    return std::vector<uint8_t>(begin, end);
+  }
+
+  void WriteDebugTFLiteFile(
+      const std::string& file_path,
+      const std::vector<uint8_t>& tflite_bytes) const {
     std::ofstream ofs(file_path, std::ios::binary);
     if (!ofs) {
       std::cerr << "[LiteRTCompiler] failed to open file for writing: "
@@ -673,14 +681,14 @@ class LiteRTGraphSerializer : public ExprVisitor {
     }
 
     ofs.write(
-        reinterpret_cast<const char*>(builder.GetBufferPointer()),
-        builder.GetSize());
+        reinterpret_cast<const char*>(tflite_bytes.data()),
+        static_cast<std::streamsize>(tflite_bytes.size()));
 
     ofs.close();
 
     std::cerr << "[LiteRTCompiler] wrote debug TFLite model: "
               << file_path
-              << " (" << builder.GetSize() << " bytes)"
+              << " (" << tflite_bytes.size() << " bytes)"
               << std::endl;
   }
 
@@ -986,6 +994,81 @@ void CheckLiteRtStatus(LiteRtStatus status, const std::string& what) {
   }
 }
 
+void AppendUint64(std::string* out, uint64_t value) {
+  for (int i = 0; i < 8; ++i) {
+    out->push_back(static_cast<char>((value >> (i * 8)) & 0xff));
+  }
+}
+
+uint64_t ReadUint64(
+    const std::string& data,
+    size_t* offset,
+    const std::string& field_name) {
+  if (*offset + 8 > data.size()) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] corrupted serialized LiteRT module: missing "
+       << field_name;
+    throw std::runtime_error(os.str());
+  }
+
+  uint64_t value = 0;
+  for (int i = 0; i < 8; ++i) {
+    value |= static_cast<uint64_t>(
+                 static_cast<unsigned char>(data[*offset + i]))
+             << (i * 8);
+  }
+  *offset += 8;
+  return value;
+}
+
+std::string ReadStringField(
+    const std::string& data,
+    size_t* offset,
+    const std::string& field_name) {
+  uint64_t size = ReadUint64(data, offset, field_name + " size");
+
+  if (*offset + size > data.size()) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] corrupted serialized LiteRT module: field "
+       << field_name << " is truncated";
+    throw std::runtime_error(os.str());
+  }
+
+  std::string field = data.substr(*offset, static_cast<size_t>(size));
+  *offset += static_cast<size_t>(size);
+  return field;
+}
+
+std::vector<uint8_t> ReadBytesField(
+    const std::string& data,
+    size_t* offset,
+    const std::string& field_name) {
+  uint64_t size = ReadUint64(data, offset, field_name + " size");
+
+  if (*offset + size > data.size()) {
+    std::ostringstream os;
+    os << "[LiteRTRuntime] corrupted serialized LiteRT module: field "
+       << field_name << " is truncated";
+    throw std::runtime_error(os.str());
+  }
+
+  const uint8_t* begin =
+      reinterpret_cast<const uint8_t*>(data.data() + *offset);
+  std::vector<uint8_t> field(begin, begin + size);
+  *offset += static_cast<size_t>(size);
+  return field;
+}
+
+void AppendStringField(std::string* out, const std::string& field) {
+  AppendUint64(out, static_cast<uint64_t>(field.size()));
+  out->append(field);
+}
+
+void AppendBytesField(std::string* out, const std::vector<uint8_t>& field) {
+  AppendUint64(out, static_cast<uint64_t>(field.size()));
+  out->append(reinterpret_cast<const char*>(field.data()), field.size());
+}
+
 LiteRtSubgraph GetLiteRTMainSubgraph(LiteRtModel model) {
   LiteRtParamIndex main_subgraph_index = 0;
   CheckLiteRtStatus(
@@ -1200,15 +1283,16 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
   }
 
   ffi::Bytes SaveToBytes() const final {
-    std::ostringstream os;
-    os << symbol_name_ << "\n";
-    os << tflite_path_ << "\n";
-
-    std::string data = os.str();
+    std::string data;
+    AppendStringField(&data, symbol_name_);
+    AppendStringField(&data, tflite_path_);
+    AppendBytesField(&data, tflite_bytes_);
 
     std::cerr << "[LiteRTRuntime] SaveToBytes"
               << ", symbol=" << symbol_name_
               << ", tflite_path=" << tflite_path_
+              << ", tflite_bytes=" << tflite_bytes_.size()
+              << " bytes"
               << std::endl;
 
     return ffi::Bytes(data);
@@ -1240,8 +1324,10 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
           std::cerr << "[LiteRTRuntime] called function: "
                     << func_name << std::endl;
 
-          std::cerr << "[LiteRTRuntime] tflite path: "
-                    << tflite_path_ << std::endl;
+          std::cerr << "[LiteRTRuntime] embedded tflite bytes: "
+                    << tflite_bytes_.size()
+                    << " bytes, debug_path=" << tflite_path_
+                    << std::endl;
 
           std::cerr << "[LiteRTRuntime] number of args: "
                     << args.size() << std::endl;
@@ -1255,6 +1341,7 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
 
   std::string symbol_name_;
   std::string tflite_path_;
+  std::vector<uint8_t> tflite_bytes_;
 
  private:
   void InitCompiledModelOnceLocked() {
@@ -1266,8 +1353,15 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
 
     std::cerr << "[LiteRTRuntime] initialize cached LiteRT compiled model"
               << ", symbol=" << symbol_name_
-              << ", tflite_path=" << tflite_path_
+              << ", tflite_bytes=" << tflite_bytes_.size()
+              << " bytes"
+              << ", debug_path=" << tflite_path_
               << std::endl;
+
+    if (tflite_bytes_.empty()) {
+      throw std::runtime_error(
+          "[LiteRTRuntime] empty embedded TFLite FlatBuffer bytes");
+    }
 
     try {
       CheckLiteRtStatus(
@@ -1278,11 +1372,12 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
           "LiteRtCreateEnvironment");
 
       CheckLiteRtStatus(
-          LiteRtCreateModelFromFile(
+          LiteRtCreateModelFromBuffer(
               environment_,
-              tflite_path_.c_str(),
+              tflite_bytes_.data(),
+              tflite_bytes_.size(),
               &model_),
-          "LiteRtCreateModelFromFile");
+          "LiteRtCreateModelFromBuffer");
 
       CheckLiteRtStatus(
           LiteRtCreateOptions(&options_),
@@ -1364,7 +1459,8 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
     CheckCPUFloat32Tensor(out, "out");
 
     std::cerr << "[LiteRTRuntime] invoking cached LiteRT runtime"
-              << ", tflite_path=" << tflite_path_
+              << ", tflite_bytes=" << tflite_bytes_.size()
+              << " bytes"
               << ", num_inputs=" << num_inputs
               << ", num_outputs=" << num_outputs
               << std::endl;
@@ -1458,22 +1554,24 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
 
 ffi::Module LiteRTRuntimeModuleLoadFromBytes(const ffi::Bytes& bytes) {
   std::string data = bytes.operator std::string();
+  size_t offset = 0;
 
-  std::stringstream ss(data);
-  std::string symbol_name;
-  std::string tflite_path;
-
-  std::getline(ss, symbol_name);
-  std::getline(ss, tflite_path);
+  std::string symbol_name = ReadStringField(data, &offset, "symbol_name");
+  std::string tflite_path = ReadStringField(data, &offset, "tflite_path");
+  std::vector<uint8_t> tflite_bytes =
+      ReadBytesField(data, &offset, "tflite_bytes");
 
   std::cerr << "[LiteRTRuntime] LoadFromBytes"
             << ", symbol=" << symbol_name
             << ", tflite_path=" << tflite_path
+            << ", tflite_bytes=" << tflite_bytes.size()
+            << " bytes"
             << std::endl;
 
   auto runtime_node = ffi::make_object<LiteRTRuntimeModuleNode>();
   runtime_node->symbol_name_ = symbol_name;
   runtime_node->tflite_path_ = tflite_path;
+  runtime_node->tflite_bytes_ = std::move(tflite_bytes);
 
   return ffi::Module(runtime_node);
 }
@@ -1535,9 +1633,13 @@ ffi::Array<ffi::Module> LiteRTCompiler(
     serializer.FinalizeOutputs(func);
     serializer.DumpPseudoTFLiteGraph();
 
+    std::vector<uint8_t> tflite_bytes = serializer.BuildTFLiteModelBytes();
+    std::cerr << "[LiteRTCompiler] generated embedded TFLite bytes: "
+              << tflite_bytes.size() << " bytes" << std::endl;
+
     std::ostringstream debug_tflite_path;
     debug_tflite_path << "/tmp/tvm_litert_debug_model_" << i << ".tflite";
-    serializer.WriteDebugTFLiteFile(debug_tflite_path.str());
+    serializer.WriteDebugTFLiteFile(debug_tflite_path.str(), tflite_bytes);
 
     std::string symbol_name = "fused_relax_add_relax_nn_relu_litert";
 
@@ -1552,6 +1654,7 @@ ffi::Array<ffi::Module> LiteRTCompiler(
     auto runtime_node = ffi::make_object<LiteRTRuntimeModuleNode>();
     runtime_node->symbol_name_ = symbol_name;
     runtime_node->tflite_path_ = debug_tflite_path.str();
+    runtime_node->tflite_bytes_ = std::move(tflite_bytes);
 
     compiled_functions.push_back(ffi::Module(runtime_node));
   }
