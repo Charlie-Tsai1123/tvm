@@ -4,11 +4,6 @@
 """LiteRT BYOC integration for Relax.
 
 This file defines Relax graph patterns that can be offloaded to LiteRT.
-
-Initial MVP:
-- relax.add       -> litert.add
-- relax.multiply  -> litert.mul
-- relax.nn.relu   -> litert.relu
 """
 
 import tvm
@@ -111,6 +106,8 @@ def _substitute_local_constants(expr, subst_map):
         struct_info_args = getattr(expr, "struct_info_args", None)
         if struct_info_args is None:
             struct_info_args = getattr(expr, "sinfo_args", None)
+        if struct_info_args is None:
+            struct_info_args = getattr(expr, "ty_args", None)
 
         return relax.Call(
             expr.op,

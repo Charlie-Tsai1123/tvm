@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
+#include <cctype>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -110,6 +112,110 @@ void CheckLiteRtStatus(LiteRtStatus status, const std::string& what) {
        << " failed, LiteRtStatus=" << static_cast<int>(status);
     throw std::runtime_error(os.str());
   }
+}
+
+std::string NormalizeLiteRtAcceleratorName(const char* accelerator_name) {
+  if (accelerator_name == nullptr) {
+    return "";
+  }
+
+  std::string normalized(accelerator_name);
+  normalized.erase(
+      std::remove_if(
+          normalized.begin(),
+          normalized.end(),
+          [](unsigned char ch) { return std::isspace(ch) != 0; }),
+      normalized.end());
+
+  std::transform(
+      normalized.begin(),
+      normalized.end(),
+      normalized.begin(),
+      [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+      });
+
+  return normalized;
+}
+
+std::string LiteRtAcceleratorSetToString(
+    LiteRtHwAcceleratorSet hardware_accelerators) {
+  if (hardware_accelerators == kLiteRtHwAcceleratorNone) {
+    return "none";
+  }
+
+  std::vector<std::string> names;
+
+  if ((hardware_accelerators & kLiteRtHwAcceleratorCpu) != 0) {
+    names.push_back("cpu");
+  }
+
+  if ((hardware_accelerators & kLiteRtHwAcceleratorGpu) != 0) {
+    names.push_back("gpu");
+  }
+
+  if ((hardware_accelerators & kLiteRtHwAcceleratorNpu) != 0) {
+    names.push_back("npu");
+  }
+
+
+  if (names.empty()) {
+    std::ostringstream os;
+    os << "unknown(" << hardware_accelerators << ")";
+    return os.str();
+  }
+
+  std::ostringstream os;
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (i != 0) {
+      os << "|";
+    }
+    os << names[i];
+  }
+  return os.str();
+}
+
+LiteRtHwAcceleratorSet GetRequestedLiteRtHardwareAcceleratorsFromEnv() {
+  const char* accelerator_env = std::getenv("TVM_LITERT_ACCELERATOR");
+  std::string accelerator = NormalizeLiteRtAcceleratorName(accelerator_env);
+
+  if (accelerator.empty() || accelerator == "cpu") {
+    std::cerr << "[LiteRTRuntime] requested accelerator: CPU"
+              << (accelerator.empty() ? " default" : "")
+              << std::endl;
+    return kLiteRtHwAcceleratorCpu;
+  }
+
+  if (accelerator == "gpu") {
+    std::cerr << "[LiteRTRuntime] requested accelerator: GPU"
+              << std::endl;
+    return kLiteRtHwAcceleratorGpu;
+  }
+
+  if (accelerator == "npu") {
+    std::cerr << "[LiteRTRuntime] requested accelerator: NPU"
+              << std::endl;
+    return kLiteRtHwAcceleratorNpu;
+  }
+
+  if (accelerator == "none") {
+    std::cerr << "[LiteRTRuntime] requested accelerator: NONE"
+              << std::endl;
+    return kLiteRtHwAcceleratorNone;
+  }
+
+  if (accelerator == "cpu,gpu" || accelerator == "gpu,cpu" ||
+      accelerator == "cpu+gpu" || accelerator == "gpu+cpu") {
+    std::cerr << "[LiteRTRuntime] requested accelerator: CPU|GPU"
+              << std::endl;
+    return kLiteRtHwAcceleratorCpu | kLiteRtHwAcceleratorGpu;
+  }
+
+  std::ostringstream os;
+  os << "[LiteRTRuntime] unknown TVM_LITERT_ACCELERATOR='"
+     << accelerator_env
+     << "'. Supported values: cpu, gpu, npu, none, cpu,gpu";
+  throw std::runtime_error(os.str());
 }
 
 void AppendUint64(std::string* out, uint64_t value) {
@@ -501,11 +607,29 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
           LiteRtCreateOptions(&options_),
           "LiteRtCreateOptions");
 
+      LiteRtHwAcceleratorSet requested_hardware_accelerators =
+          GetRequestedLiteRtHardwareAcceleratorsFromEnv();
+
       CheckLiteRtStatus(
           LiteRtSetOptionsHardwareAccelerators(
               options_,
-              kLiteRtHwAcceleratorCpu),
-          "LiteRtSetOptionsHardwareAccelerators(CPU)");
+              requested_hardware_accelerators),
+          "LiteRtSetOptionsHardwareAccelerators(" +
+              LiteRtAcceleratorSetToString(requested_hardware_accelerators) +
+              ")");
+
+      LiteRtHwAcceleratorSet effective_hardware_accelerators =
+          kLiteRtHwAcceleratorNone;
+      CheckLiteRtStatus(
+          LiteRtGetOptionsHardwareAccelerators(
+              options_,
+              &effective_hardware_accelerators),
+          "LiteRtGetOptionsHardwareAccelerators");
+
+      std::cerr << "[LiteRTRuntime] effective accelerator option: "
+                << LiteRtAcceleratorSetToString(
+                       effective_hardware_accelerators)
+                << std::endl;
 
       CheckLiteRtStatus(
           LiteRtCreateCompiledModel(
@@ -514,6 +638,23 @@ class LiteRTRuntimeModuleNode final : public ffi::ModuleObj {
               options_,
               &compiled_model_),
           "LiteRtCreateCompiledModel");
+
+      bool fully_accelerated = false;
+      LiteRtStatus fully_accelerated_status =
+          LiteRtCompiledModelIsFullyAccelerated(
+              compiled_model_,
+              &fully_accelerated);
+
+      if (fully_accelerated_status == kLiteRtStatusOk) {
+        std::cerr << "[LiteRTRuntime] fully_accelerated="
+                  << (fully_accelerated ? "true" : "false")
+                  << std::endl;
+      } else {
+        std::cerr << "[LiteRTRuntime] fully_accelerated query failed"
+                  << ", LiteRtStatus="
+                  << static_cast<int>(fully_accelerated_status)
+                  << std::endl;
+      }
     } catch (...) {
       CleanupCompiledModelUnlocked();
       throw;
