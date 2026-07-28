@@ -1,0 +1,153 @@
+--------- beginning of main
+07-27 23:29:37.092 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:37.094 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:37.354 I/ChimeraPolicyHandler( 1204): prepareForTrigger() - skip reason: screen off
+07-27 23:29:37.354 I/ChimeraAggressivePolicyHandler( 1204): executePolicy() - prepareForTrigger fails
+--------- beginning of system
+07-27 23:29:38.083 D/UsbStatsMonitor( 1204): 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+07-27 23:29:38.096 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:38.097 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:38.328 I/litert  (11749): [environment.cc:30] Creating LiteRT environment with options
+07-27 23:29:38.328 I/litert  (11749): [gpu_registry.cc:101] Attempting to load GPU accelerator(libLiteRtGpuAccelerator.so).
+07-27 23:29:38.330 I/litert  (11749): [gpu_registry.cc:101] Attempting to load GPU accelerator(libLiteRtClGlAccelerator.so).
+07-27 23:29:38.333 I/litert  (11749): [accelerator_registry.cc:54] RegisterAccelerator: ptr=0xb40000742b4bf9c0, name=LiteRT GPU
+07-27 23:29:38.334 I/litert  (11749): [gpu_registry.cc:109] Dynamically loaded GPU accelerator(libLiteRtClGlAccelerator.so) registered.
+07-27 23:29:38.334 I/litert  (11749): [accelerator_registry.cc:54] RegisterAccelerator: ptr=0xb40000742b4bfc40, name=CpuAccelerator
+07-27 23:29:38.335 I/litert  (11749): [cpu_registry.cc:42] CPU accelerator registered.
+07-27 23:29:38.336 I/litert  (11749): [compiled_model.cc:805] Flatbuffer model initialized directly from incoming litert model.
+07-27 23:29:38.337 I/tflite  (11749): Initialized TensorFlow Lite runtime.
+--------- beginning of crash
+07-27 23:29:38.369 F/libc    (11749): Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x7ae86f6100 in tid 11749 (tvm_android_run), pid 11749 (tvm_android_run)
+07-27 23:29:38.417 I/crash_dump64(11752): obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+07-27 23:29:38.417 I/tombstoned(  452): received crash request for pid 11749
+07-27 23:29:38.418 I/crash_dump64(11752): performing dump of process 11749 (target tid = 11749)
+07-27 23:29:38.685 F/DEBUG   (11752): *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+07-27 23:29:38.685 F/DEBUG   (11752): Build fingerprint: 'samsung/m12nsxx/m12:13/TP1A.220624.014/M127FXXS9DXJ1:user/release-keys'
+07-27 23:29:38.685 F/DEBUG   (11752): Revision: '2'
+07-27 23:29:38.685 F/DEBUG   (11752): ABI: 'arm64'
+07-27 23:29:38.686 F/DEBUG   (11752): Processor: '2'
+07-27 23:29:38.686 F/DEBUG   (11752): Timestamp: 2026-07-27 23:29:38.436135142+0800
+07-27 23:29:38.686 F/DEBUG   (11752): Process uptime: 1s
+07-27 23:29:38.686 F/DEBUG   (11752): Cmdline: ./tvm_android_runner
+07-27 23:29:38.686 F/DEBUG   (11752): pid: 11749, tid: 11749, name: tvm_android_run  >>> ./tvm_android_runner <<<
+07-27 23:29:38.686 F/DEBUG   (11752): uid: 2000
+07-27 23:29:38.686 F/DEBUG   (11752): signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0000007ae86f6100
+07-27 23:29:38.686 F/DEBUG   (11752):     x0  b40000742b41bdc0  x1  0000007fd7a46748  x2  b40000742b4bf9c0  x3  0000000000000000
+07-27 23:29:38.686 F/DEBUG   (11752):     x4  0000007fd7a467b0  x5  0000007428f5b33c  x6  0000007fd7a46840  x7  4f4351746e694866
+07-27 23:29:38.686 F/DEBUG   (11752):     x8  00000000d7a46748  x9  b40000742b4c26e8  x10 00000000d7a46748  x11 b40000742b4c26c0
+07-27 23:29:38.686 F/DEBUG   (11752):     x12 0000000000000016  x13 000000742b412000  x14 fffffffffc000000  x15 00000000000000e0
+07-27 23:29:38.686 F/DEBUG   (11752):     x16 00000074ca2e4538  x17 00000074ca0ac694  x18 00000074e1508000  x19 0000007fd7a46688
+07-27 23:29:38.686 F/DEBUG   (11752):     x20 b40000742b4bf9c0  x21 00000074e0a24000  x22 00000074e0a24000  x23 0000007fd7a467b0
+07-27 23:29:38.686 F/DEBUG   (11752):     x24 00000074ca2f4038  x25 0000007428f54204  x26 00000074e0a24000  x27 0000007fd7a46920
+07-27 23:29:38.686 F/DEBUG   (11752):     x28 b40000742b469200  x29 0000007fd7a46600
+07-27 23:29:38.686 F/DEBUG   (11752):     lr  00000074c9a9a4ec  sp  0000007fd7a46540  pc  00000074ca0ac704  pst 00000000a0000000
+07-27 23:29:38.686 F/DEBUG   (11752): backtrace:
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE: Function names and BuildId information is missing for some frames due
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE: to unreadable libraries. For unwinds of apps, only shared libraries
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE: found under the lib/ directory are readable.
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE: On this device, run setenforce 0 to make the libraries readable.
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE: Unreadable libraries:
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE:   /data/local/tmp/tvm_litert_test/libLiteRt.so
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE:   /data/local/tmp/tvm_litert_test/libLiteRtClGlAccelerator.so
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE:   /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.686 F/DEBUG   (11752):   NOTE:   /data/local/tmp/tvm_litert_test/tvm_android_runner
+07-27 23:29:38.687 F/DEBUG   (11752):       #00 pc 00000000009c2704  /data/local/tmp/tvm_litert_test/libLiteRt.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #01 pc 00000000003b04e8  /data/local/tmp/tvm_litert_test/libLiteRt.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #02 pc 00000000000e8cbc  /data/local/tmp/tvm_litert_test/libLiteRtClGlAccelerator.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #03 pc 00000000000e8abc  /data/local/tmp/tvm_litert_test/libLiteRtClGlAccelerator.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #04 pc 00000000000e8220  /data/local/tmp/tvm_litert_test/libLiteRtClGlAccelerator.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #05 pc 00000000003dc004  /data/local/tmp/tvm_litert_test/libLiteRt.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #06 pc 00000000003a9fa8  /data/local/tmp/tvm_litert_test/libLiteRt.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #07 pc 00000000002f3850  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #08 pc 00000000002f27e4  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #09 pc 00000000002f1f14  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #10 pc 0000000000274eb4  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #11 pc 00000000002730c0  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #12 pc 0000000000272428  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #13 pc 000000000028c4d4  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #14 pc 000000000026fdd0  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #15 pc 0000000000278ac0  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #16 pc 00000000002820d8  /data/local/tmp/tvm_litert_test/libtvm_runtime.so
+07-27 23:29:38.687 F/DEBUG   (11752):       #17 pc 000000000000ddec  /data/local/tmp/tvm_litert_test/tvm_android_runner
+07-27 23:29:38.687 F/DEBUG   (11752):       #18 pc 0000000000083198  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+96) (BuildId: ae97b4676db8ce3f620ba6bf7932eba6)
+07-27 23:29:38.723 W/NativeCrashListener( 1204): Couldn't find ProcessRecord for pid 11749
+07-27 23:29:38.723 E/crash_dump64(11752): AM data write failed: Broken pipe
+07-27 23:29:38.725 E/tombstoned(  452): Tombstone written to: tombstone_22
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): failed to open /data/tombstones/tombstone_22.pb
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): java.io.FileNotFoundException: open failed: ENOENT (No such file or directory)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at android.os.ParcelFileDescriptor.openInternal(ParcelFileDescriptor.java:342)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at android.os.ParcelFileDescriptor.open(ParcelFileDescriptor.java:229)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at com.android.server.os.NativeTombstoneManager.handleProtoTombstone(NativeTombstoneManager.java:151)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at com.android.server.os.NativeTombstoneManager.handleTombstone(NativeTombstoneManager.java:120)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at com.android.server.os.NativeTombstoneManager.-$$Nest$mhandleTombstone(Unknown Source:0)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher.lambda$onEvent$0(NativeTombstoneManager.java:564)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher.$r8$lambda$brzM_6e7cyhhJeR_ISUCuvFg3_s(Unknown Source:0)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher$$ExternalSyntheticLambda0.run(Unknown Source:4)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at android.os.Handler.handleCallback(Handler.java:942)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at android.os.Handler.dispatchMessage(Handler.java:99)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at android.os.Looper.loopOnce(Looper.java:226)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at android.os.Looper.loop(Looper.java:313)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at android.os.HandlerThread.run(HandlerThread.java:67)
+07-27 23:29:38.727 W/NativeTombstoneManager( 1204): 	at com.android.server.ServiceThread.run(ServiceThread.java:44)
+07-27 23:29:38.728 E/NativeTombstoneManager( 1204): Tombstone's UID (2000) not an app, ignoring
+07-27 23:29:38.729 E/audit   (  809): type=1701 audit(1785166178.727:1424504): auid=4294967295 uid=2000 gid=2000 ses=4294967295 subj=u:r:shell:s0 pid=11749 comm="tvm_android_run" exe="/data/local/tmp/tvm_litert_test/tvm_android_runner" sig=11 res=1
+07-27 23:29:38.804 I/wpa_supplicant( 8431): Heartbeat 8657
+07-27 23:29:38.954 D/io_stats(  394): !@ 179,0 r 645998899 11144421379 w 131121412 1464584720 d 1186617 268140868 f 0 0 iot 276083992 0 th 0 0 0 pt 0 inp 0 0 2218839.385
+07-27 23:29:39.098 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:39.102 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:40.104 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:40.105 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:41.107 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:41.109 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:41.277 E/audit   (  809): type=1400 audit(1785166181.275:1424505): avc:  denied  { write } for  pid=5653 comm="ThreadPoolForeg" name="traced_producer" dev="tmpfs" ino=16734 scontext=u:r:gmscore_app:s0:c512,c768 tcontext=u:object_r:traced_producer_socket:s0 tclass=sock_file permissive=0 SEPF_SM-M127F_13_0001 audit_filtered
+07-27 23:29:41.277 E/audit   (  809): type=1300 audit(1785166181.275:1424505): arch=c00000b7 syscall=203 success=no exit=-13 a0=a9 a1=b40000706d6c1900 a2=1e a3=ffffffff95ba61f4 items=1 ppid=826 pid=5653 auid=4294967295 uid=10197 gid=10197 euid=10197 suid=10197 fsuid=10197 egid=10197 sgid=10197 fsgid=10197 tty=(none) ses=4294967295 comm="ThreadPoolForeg" exe="/system/bin/app_process64" subj=u:r:gmscore_app:s0:c512,c768 key=(null)
+07-27 23:29:41.277 E/audit   (  809): type=1306 audit(1785166181.275:1424505): saddr=01002F6465762F736F636B65742F7472616365645F70726F647563657200
+07-27 23:29:41.277 E/audit   (  809): type=1302 audit(1785166181.275:1424505): item=0 name="/dev/socket/traced_producer" inode=16734 dev=00:10 mode=0140666 ouid=0 ogid=0 rdev=00:00 obj=u:object_r:traced_producer_socket:s0 nametype=NORMAL cap_fp=0000000000000000 cap_fi=0000000000000000 cap_fe=0 cap_fver=0
+07-27 23:29:41.277 E/audit   (  809): type=1327 audit(1785166181.275:1424505): proctitle="com.google.android.gms"
+07-27 23:29:41.399 D/MARsPolicyManager( 1204): triggerAction called!
+07-27 23:29:41.399 I/NSLocationMonitor( 1204): getGPSUsingApps() called
+07-27 23:29:41.413 I/NSLocationManager_FLP( 2489): getGPSUsingApps, NO_FREEZE={5013} / FREEZE={}
+07-27 23:29:42.111 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:42.112 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:43.114 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:43.115 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:43.118 W/DeviceStorageMonitorService( 1204): updateBroadcasts(/data) oldLevel:0, newLevel:0, seq:1
+07-27 23:29:43.119 D/DeviceStorageMonitorService( 1204): Available File Node Number is [13386399]
+07-27 23:29:43.120 W/DeviceStorageMonitorService( 1204): updateBroadcasts_filenode(/data) fn_oldLevel:0, fn_newLevel:0, seq:1
+07-27 23:29:44.117 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:44.119 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:44.957 D/io_stats(  394): !@ 179,0 r 645998899 11144421379 w 131121415 1464585000 d 1186617 268140868 f 0 0 iot 276083996 0 th 0 0 0 pt 0 inp 0 0 2218845.388
+07-27 23:29:45.121 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:45.122 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:45.826 E/sehhealth-service(  853): Could not open /sys/class/power_supply/battery/lrp
+07-27 23:29:46.124 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:46.125 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:47.127 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:47.129 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:47.258 E/Watchdog( 1204): !@Sync: 73920 heap: 182 / 189 FD: 919 objects: 3006839 WaitTime: 0.000 GCcnt: 0 FullGC: 0 [2026-07-27 23:29:47.255]
+07-27 23:29:48.131 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:48.133 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:48.812 I/wpa_supplicant( 8431): Heartbeat 8658
+07-27 23:29:49.134 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:49.135 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:50.138 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:50.139 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:51.140 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:51.142 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:51.541 E/audit   (  809): type=1400 audit(1785166191.539:1424506): avc:  denied  { write } for  pid=28138 comm="ThreadPoolForeg" name="traced_producer" dev="tmpfs" ino=16734 scontext=u:r:gmscore_app:s0:c512,c768 tcontext=u:object_r:traced_producer_socket:s0 tclass=sock_file permissive=0 SEPF_SM-M127F_13_0001 audit_filtered
+07-27 23:29:51.541 E/audit   (  809): type=1300 audit(1785166191.539:1424506): arch=c00000b7 syscall=203 success=no exit=-13 a0=6b a1=b400006ff0705ea0 a2=1e a3=ffffffff95ba61f4 items=1 ppid=826 pid=28138 auid=4294967295 uid=10197 gid=10197 euid=10197 suid=10197 fsuid=10197 egid=10197 sgid=10197 fsgid=10197 tty=(none) ses=4294967295 comm="ThreadPoolForeg" exe="/system/bin/app_process64" subj=u:r:gmscore_app:s0:c512,c768 key=(null)
+07-27 23:29:51.541 E/audit   (  809): type=1306 audit(1785166191.539:1424506): saddr=01002F6465762F736F636B65742F7472616365645F70726F647563657200
+07-27 23:29:51.541 E/audit   (  809): type=1302 audit(1785166191.539:1424506): item=0 name="/dev/socket/traced_producer" inode=16734 dev=00:10 mode=0140666 ouid=0 ogid=0 rdev=00:00 obj=u:object_r:traced_producer_socket:s0 nametype=NORMAL cap_fp=0000000000000000 cap_fi=0000000000000000 cap_fe=0 cap_fver=0
+07-27 23:29:51.541 E/audit   (  809): type=1327 audit(1785166191.539:1424506): proctitle="com.google.android.gms.persistent"
+07-27 23:29:52.144 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:52.145 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:53.147 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:53.148 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:53.641 I/ContactsProvider_EventLog(19589): cp_s: [CONTACT con(7) dat(47) acc({phone(1)=1, google(2)=6, com.google.android.apps.tachyon(97)=3}) calls([logtype:100 cnt:201, logtype:300 cnt:1, logtype:1000 cnt:150]) Iso(TW) uId(0) ]
+07-27 23:29:53.641 I/ContactsProvider_EventLog(19589): cp_s: [ agr({[1]=1, [2]=3, [2 ,97]=3}) ]
+07-27 23:29:53.641 I/ContactsProvider_EventLog(19589): cp_s: [ cnt({acore(19589)=1}) ]
+07-27 23:29:53.641 I/ContactsProvider_EventLog(19589): cp_s: [PROFILE ] [SAPROFILE con(1) acc({phone(1)=1}) ]
+07-27 23:29:53.641 I/ContactsProvider_EventLog(19589): cp_s: [STATE R(F) ]
+07-27 23:29:54.151 I/ResourceOverlayService_0(29522): waitAndQuit called
+07-27 23:29:54.152 I/ResourceOverlayService_0(29522): activity user id 0 process id 0
+07-27 23:29:54.961 D/io_stats(  394): !@ 179,0 r 645998899 11144421379 w 131121417 1464585008 d 1186617 268140868 f 0 0 iot 276084000 0 th 0 0 0 pt 0 inp 0 0 2218855.393

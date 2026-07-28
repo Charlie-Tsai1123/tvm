@@ -1,0 +1,43 @@
+diff --git a/litert_tests/test_execute_litert_two_layer_mlp.py b/litert_tests/test_execute_litert_two_layer_mlp.py
+index dab3a4534..7ede61c17 100644
+--- a/litert_tests/test_execute_litert_two_layer_mlp.py
++++ b/litert_tests/test_execute_litert_two_layer_mlp.py
+@@ -74,12 +74,7 @@ def main():
+ 
+     print("========== relax.build ==========")
+     # ex = relax.build(mod, target="llvm")
+-    target = tvm.target.Target({
+-        "kind": "llvm",
+-        "mtriple": "aarch64-none-linux-android29",
+-    })
+-    ex = relax.build(mod, target=target)
+-
++    
+     import os
+     from tvm.support import ndk
+ 
+diff --git a/python/tvm/relax/backend/contrib/litert.py b/python/tvm/relax/backend/contrib/litert.py
+index 27051ac29..8aaf19413 100644
+--- a/python/tvm/relax/backend/contrib/litert.py
++++ b/python/tvm/relax/backend/contrib/litert.py
+@@ -4,11 +4,6 @@
+ """LiteRT BYOC integration for Relax.
+ 
+ This file defines Relax graph patterns that can be offloaded to LiteRT.
+-
+-Initial MVP:
+-- relax.add       -> litert.add
+-- relax.multiply  -> litert.mul
+-- relax.nn.relu   -> litert.relu
+ """
+ 
+ import tvm
+@@ -111,6 +106,8 @@ def _substitute_local_constants(expr, subst_map):
+         struct_info_args = getattr(expr, "struct_info_args", None)
+         if struct_info_args is None:
+             struct_info_args = getattr(expr, "sinfo_args", None)
++        if struct_info_args is None:
++            struct_info_args = getattr(expr, "ty_args", None)
+ 
+         return relax.Call(
+             expr.op,

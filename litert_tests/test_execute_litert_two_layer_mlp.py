@@ -74,12 +74,7 @@ def main():
 
     print("========== relax.build ==========")
     # ex = relax.build(mod, target="llvm")
-    target = tvm.target.Target({
-        "kind": "llvm",
-        "mtriple": "aarch64-none-linux-android29",
-    })
-    ex = relax.build(mod, target=target)
-
+    
     import os
     from tvm.support import ndk
 

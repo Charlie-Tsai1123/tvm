@@ -1,32 +1,99 @@
 #include <dlfcn.h>
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include <dlpack/dlpack.h>
 
+#include <tvm/ffi/container/shape.h>
 #include <tvm/ffi/extra/module.h>
 #include <tvm/ffi/function.h>
-#include <tvm/ffi/container/shape.h>
 #include <tvm/runtime/tensor.h>
 
-int main() {
-  using tvm::ffi::Function;
-  using tvm::ffi::Module;
+namespace {
+
+void PrintVector(const char* name, const std::vector<float>& values) {
+  std::printf("%s = [", name);
+  for (size_t i = 0; i < values.size(); ++i) {
+    std::printf("%s%g", i == 0 ? "" : ", ", values[i]);
+  }
+  std::printf("]\n");
+}
+
+bool AlmostEqual(float a, float b, float eps = 1e-4f) {
+  return std::fabs(a - b) < eps;
+}
+
+bool CheckOutput(const std::string& model_path,
+                 const std::vector<float>& output) {
+  const bool is_relu_only =
+      model_path.find("relu_only") != std::string::npos;
+
+  if (is_relu_only) {
+    if (output.size() != 4) {
+      std::printf("FAIL: relu_only expected output size 4, got %zu\n",
+                  output.size());
+      return false;
+    }
+
+    const bool pass =
+        AlmostEqual(output[0], 1.0f) &&
+        AlmostEqual(output[1], 0.0f) &&
+        AlmostEqual(output[2], 3.0f) &&
+        AlmostEqual(output[3], 0.0f);
+
+    if (!pass) {
+      std::printf("FAIL: expected [1, 0, 3, 0]\n");
+    }
+
+    return pass;
+  }
+
+  // Default case: two-layer MLP.
+  if (output.size() != 2) {
+    std::printf("FAIL: two_layer_mlp expected output size 2, got %zu\n",
+                output.size());
+    return false;
+  }
+
+  const bool pass =
+      AlmostEqual(output[0], 97.0f) &&
+      AlmostEqual(output[1], 92.0f);
+
+  if (!pass) {
+    std::printf("FAIL: expected [97, 92]\n");
+  }
+
+  return pass;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
   using tvm::Device;
+  using tvm::ffi::Module;
   using tvm::runtime::Tensor;
 
-  const char* model_path = "./two_layer_mlp_litert_android.so";
+  const char* model_path_cstr =
+      argc >= 2 ? argv[1] : "./two_layer_mlp_litert_android.so";
+
+  const std::string model_path(model_path_cstr);
+
+  const bool is_relu_only =
+      model_path.find("relu_only") != std::string::npos;
 
   std::printf("========== TVM Android Runner ==========\n");
+  std::printf("model_path = %s\n", model_path.c_str());
 
   const char* libs[] = {
       "./libc++_shared.so",
       "./libLiteRt.so",
       "./libtvm_ffi.so",
       "./libtvm_runtime.so",
-      model_path,
+      model_path.c_str(),
   };
 
   for (const char* lib : libs) {
@@ -74,6 +141,8 @@ int main() {
 
   std::printf("========== Initialize VM ==========\n");
 
+  // Same as Python VM initialization:
+  // device_type = kDLCPU, device_id = 0, allocator_type = 2.
   (*vm_initialization)(
       static_cast<int>(kDLCPU),
       0,
@@ -91,16 +160,33 @@ int main() {
   cpu_dev.device_type = kDLCPU;
   cpu_dev.device_id = 0;
 
+  std::vector<float> input;
+  std::vector<int64_t> input_shape;
+  size_t output_size = 0;
+
+  if (is_relu_only) {
+    // For relu_only_litert_android.so:
+    // main(x: R.Tensor((1, 4), dtype="float32"))
+    input_shape = {1, 4};
+    input = {1.0f, -2.0f, 3.0f, -4.0f};
+    output_size = 4;
+  } else {
+    // Default for two_layer_mlp_litert_android.so:
+    // main(x: R.Tensor((1, 3), dtype="float32"))
+    input_shape = {1, 3};
+    input = {1.0f, 2.0f, -1.0f};
+    output_size = 2;
+  }
+
   Tensor x = Tensor::Empty(
-      tvm::ffi::Shape({1, 3}),
+      tvm::ffi::Shape(input_shape),
       f32,
       cpu_dev
   );
 
-  float input[3] = {1.0f, 2.0f, -1.0f};
-  x.CopyFromBytes(input, sizeof(input));
+  x.CopyFromBytes(input.data(), input.size() * sizeof(float));
 
-  std::printf("input = [%g, %g, %g]\n", input[0], input[1], input[2]);
+  PrintVector("input", input);
 
   std::printf("========== Run main ==========\n");
 
@@ -109,18 +195,15 @@ int main() {
 
   Tensor y = (*get_output)(std::string("main")).cast<Tensor>();
 
-  float output[2] = {0.0f, 0.0f};
-  y.CopyToBytes(output, sizeof(output));
+  std::vector<float> output(output_size, 0.0f);
+  y.CopyToBytes(output.data(), output.size() * sizeof(float));
 
   std::printf("========== Result ==========\n");
-  std::printf("output = [%g, %g]\n", output[0], output[1]);
+  PrintVector("output", output);
 
-  const bool pass =
-      std::fabs(output[0] - 97.0f) < 1e-4f &&
-      std::fabs(output[1] - 92.0f) < 1e-4f;
+  const bool pass = CheckOutput(model_path, output);
 
   if (!pass) {
-    std::printf("FAIL: expected [97, 92]\n");
     return 1;
   }
 
