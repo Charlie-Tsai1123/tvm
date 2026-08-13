@@ -299,3 +299,16 @@ pytest-of-bohanhou/
 # tir-bench run artifacts (regenerable; see .claude/commands/tir-bench.md)
 .tir-bench/
 .tir-bench-*/
+
+
+# LiteRT local development
+3rdparty/LiteRT/
+build_android_arm64_rpc/
+build_android_arm64_runtime/
+litert_tests/logs/
+litert_tests/android/artifacts/
+*.before_litert_runtime
+
+# local setup
+setup_tvm.sh
+android_env_check.sh

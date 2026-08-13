@@ -27,47 +27,168 @@ bool AlmostEqual(float a, float b, float eps = 1e-4f) {
   return std::fabs(a - b) < eps;
 }
 
-bool CheckOutput(const std::string& model_path,
-                 const std::vector<float>& output) {
-  const bool is_relu_only =
-      model_path.find("relu_only") != std::string::npos;
-
-  if (is_relu_only) {
-    if (output.size() != 4) {
-      std::printf("FAIL: relu_only expected output size 4, got %zu\n",
-                  output.size());
-      return false;
-    }
-
-    const bool pass =
-        AlmostEqual(output[0], 1.0f) &&
-        AlmostEqual(output[1], 0.0f) &&
-        AlmostEqual(output[2], 3.0f) &&
-        AlmostEqual(output[3], 0.0f);
-
-    if (!pass) {
-      std::printf("FAIL: expected [1, 0, 3, 0]\n");
-    }
-
-    return pass;
-  }
-
-  // Default case: two-layer MLP.
-  if (output.size() != 2) {
-    std::printf("FAIL: two_layer_mlp expected output size 2, got %zu\n",
+bool CheckVector(const std::vector<float>& output,
+                 const std::vector<float>& expected,
+                 const char* test_name,
+                 float eps = 1e-4f) {
+  if (output.size() != expected.size()) {
+    std::printf("FAIL: %s expected output size %zu, got %zu\n",
+                test_name,
+                expected.size(),
                 output.size());
     return false;
   }
 
-  const bool pass =
-      AlmostEqual(output[0], 97.0f) &&
-      AlmostEqual(output[1], 92.0f);
-
-  if (!pass) {
-    std::printf("FAIL: expected [97, 92]\n");
+  for (size_t i = 0; i < output.size(); ++i) {
+    if (!AlmostEqual(output[i], expected[i], eps)) {
+      std::printf("FAIL: %s mismatch at index %zu: expected %g, got %g\n",
+                  test_name,
+                  i,
+                  expected[i],
+                  output[i]);
+      PrintVector("expected", expected);
+      return false;
+    }
   }
 
-  return pass;
+  return true;
+}
+
+bool CheckOutput(const std::string& model_path,
+                 const std::vector<float>& output) {
+  if (model_path.find("relu_only") != std::string::npos) {
+    return CheckVector(output, {1.0f, 0.0f, 3.0f, 0.0f}, "relu_only");
+  }
+
+  if (model_path.find("conv2d_only") != std::string::npos ||
+      model_path.find("conv2d_relu") != std::string::npos ||
+      model_path.find("conv2d_bias_relu") != std::string::npos) {
+    // For the planned conv2d MVP test:
+    // input  = 1..16 with shape [1,4,4,1]
+    // filter = all ones with shape [1,3,3,1] in TFLite OHWI layout
+    // output = 3x3 window sums with shape [1,2,2,1]
+    return CheckVector(output, {54.0f, 63.0f, 90.0f, 99.0f}, "conv2d");
+  }
+
+  if (model_path.find("max_pool2d") != std::string::npos) {
+    // For the planned max_pool2d MVP test:
+    // input shape [1,4,4,1], pool_size=2, strides=2, VALID.
+    return CheckVector(output, {6.0f, 8.0f, 14.0f, 16.0f}, "max_pool2d");
+  }
+
+  if (model_path.find("avg_pool2d") != std::string::npos) {
+    // For the planned avg_pool2d MVP test:
+    // input shape [1,4,4,1], pool_size=2, strides=2, VALID.
+    return CheckVector(output, {3.5f, 5.5f, 11.5f, 13.5f}, "avg_pool2d");
+  }
+
+  if (model_path.find("reshape") != std::string::npos ||
+      model_path.find("flatten") != std::string::npos ||
+      model_path.find("squeeze") != std::string::npos ||
+      model_path.find("expand_dims") != std::string::npos) {
+    return CheckVector(output, {1.0f, 2.0f, 3.0f, 4.0f}, "reshape_like");
+  }
+
+  if (model_path.find("permute_dims") != std::string::npos ||
+      model_path.find("transpose") != std::string::npos) {
+    // Planned MVP transpose test uses input shape [2,3]:
+    // [[1,2,3],[4,5,6]] -> [[1,4],[2,5],[3,6]]
+    return CheckVector(output, {1.0f, 4.0f, 2.0f, 5.0f, 3.0f, 6.0f}, "transpose");
+  }
+
+  if (model_path.find("softmax") != std::string::npos) {
+    // softmax([1,2,3,4])
+    return CheckVector(output,
+                       {0.032058604f, 0.08714432f, 0.23688282f, 0.64391426f},
+                       "softmax",
+                       1e-3f);
+  }
+
+  if (model_path.find("sigmoid") != std::string::npos) {
+    // sigmoid([-2,-1,0,1])
+    return CheckVector(output,
+                       {0.11920292f, 0.26894143f, 0.5f, 0.7310586f},
+                       "sigmoid",
+                       1e-3f);
+  }
+
+  if (model_path.find("elemwise") != std::string::npos ||
+      model_path.find("sub_div") != std::string::npos) {
+    // Planned elemwise test can be adjusted later.
+    // Keep this as a basic placeholder for x = [8, 4, 2, 1].
+    return CheckVector(output, {8.0f, 4.0f, 2.0f, 1.0f}, "elemwise");
+  }
+
+  // Default case: two-layer MLP.
+  return CheckVector(output, {97.0f, 92.0f}, "two_layer_mlp");
+}
+
+void ConfigureInputAndOutput(const std::string& model_path,
+                             std::vector<int64_t>* input_shape,
+                             std::vector<float>* input,
+                             size_t* output_size) {
+  if (model_path.find("relu_only") != std::string::npos) {
+    *input_shape = {1, 4};
+    *input = {1.0f, -2.0f, 3.0f, -4.0f};
+    *output_size = 4;
+    return;
+  }
+
+  if (model_path.find("conv2d_only") != std::string::npos ||
+      model_path.find("conv2d_relu") != std::string::npos ||
+      model_path.find("conv2d_bias_relu") != std::string::npos ||
+      model_path.find("max_pool2d") != std::string::npos ||
+      model_path.find("avg_pool2d") != std::string::npos) {
+    *input_shape = {1, 4, 4, 1};
+    *input = {
+        1.0f,  2.0f,  3.0f,  4.0f,
+        5.0f,  6.0f,  7.0f,  8.0f,
+        9.0f, 10.0f, 11.0f, 12.0f,
+       13.0f, 14.0f, 15.0f, 16.0f,
+    };
+    *output_size = 4;
+    return;
+  }
+
+  if (model_path.find("reshape") != std::string::npos ||
+      model_path.find("flatten") != std::string::npos ||
+      model_path.find("squeeze") != std::string::npos ||
+      model_path.find("expand_dims") != std::string::npos ||
+      model_path.find("softmax") != std::string::npos) {
+    *input_shape = {1, 4};
+    *input = {1.0f, 2.0f, 3.0f, 4.0f};
+    *output_size = 4;
+    return;
+  }
+
+  if (model_path.find("permute_dims") != std::string::npos ||
+      model_path.find("transpose") != std::string::npos) {
+    *input_shape = {2, 3};
+    *input = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+    *output_size = 6;
+    return;
+  }
+
+  if (model_path.find("sigmoid") != std::string::npos) {
+    *input_shape = {1, 4};
+    *input = {-2.0f, -1.0f, 0.0f, 1.0f};
+    *output_size = 4;
+    return;
+  }
+
+  if (model_path.find("elemwise") != std::string::npos ||
+      model_path.find("sub_div") != std::string::npos) {
+    *input_shape = {1, 4};
+    *input = {8.0f, 4.0f, 2.0f, 1.0f};
+    *output_size = 4;
+    return;
+  }
+
+  // Default for two_layer_mlp_litert_android.so:
+  // main(x: R.Tensor((1, 3), dtype="float32"))
+  *input_shape = {1, 3};
+  *input = {1.0f, 2.0f, -1.0f};
+  *output_size = 2;
 }
 
 }  // namespace
@@ -81,9 +202,6 @@ int main(int argc, char** argv) {
       argc >= 2 ? argv[1] : "./two_layer_mlp_litert_android.so";
 
   const std::string model_path(model_path_cstr);
-
-  const bool is_relu_only =
-      model_path.find("relu_only") != std::string::npos;
 
   std::printf("========== TVM Android Runner ==========\n");
   std::printf("model_path = %s\n", model_path.c_str());
@@ -164,19 +282,7 @@ int main(int argc, char** argv) {
   std::vector<int64_t> input_shape;
   size_t output_size = 0;
 
-  if (is_relu_only) {
-    // For relu_only_litert_android.so:
-    // main(x: R.Tensor((1, 4), dtype="float32"))
-    input_shape = {1, 4};
-    input = {1.0f, -2.0f, 3.0f, -4.0f};
-    output_size = 4;
-  } else {
-    // Default for two_layer_mlp_litert_android.so:
-    // main(x: R.Tensor((1, 3), dtype="float32"))
-    input_shape = {1, 3};
-    input = {1.0f, 2.0f, -1.0f};
-    output_size = 2;
-  }
+  ConfigureInputAndOutput(model_path, &input_shape, &input, &output_size);
 
   Tensor x = Tensor::Empty(
       tvm::ffi::Shape(input_shape),

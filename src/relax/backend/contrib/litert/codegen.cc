@@ -55,13 +55,23 @@ struct LiteRTOperatorInfo {
   int operator_code_index;
   std::vector<int> input_tensors;
   std::vector<int> output_tensors;
+
+  // Extra integer attributes for simple ops.
+  // Currently used by RESHAPE to store new_shape.
+  std::vector<int32_t> int_options;
 };
 
 std::string MapCompositeToTFLiteBuiltin(const std::string& composite_name) {
   if (composite_name == "litert.add" ||
-    composite_name == "litert.add_const_rhs" ||
-    composite_name == "litert.add_const_lhs") {
+      composite_name == "litert.add_const_rhs" ||
+      composite_name == "litert.add_const_lhs") {
     return "ADD";
+  }
+
+  if (composite_name == "litert.sub" ||
+      composite_name == "litert.sub_const_rhs" ||
+      composite_name == "litert.sub_const_lhs") {
+    return "SUB";
   }
 
   if (composite_name == "litert.mul" ||
@@ -70,10 +80,53 @@ std::string MapCompositeToTFLiteBuiltin(const std::string& composite_name) {
     return "MUL";
   }
 
+  if (composite_name == "litert.div" ||
+      composite_name == "litert.div_const_rhs" ||
+      composite_name == "litert.div_const_lhs") {
+    return "DIV";
+  }
+
   if (composite_name == "litert.matmul" ||
       composite_name == "litert.matmul_const_rhs" ||
       composite_name == "litert.matmul_const_lhs") {
     return "BATCH_MATMUL";
+  }
+
+  if (composite_name == "litert.conv2d" ||
+      composite_name == "litert.conv2d_const_rhs") {
+    return "CONV_2D";
+  }
+
+  if (composite_name == "litert.max_pool2d") {
+    return "MAX_POOL_2D";
+  }
+
+  if (composite_name == "litert.avg_pool2d") {
+    return "AVERAGE_POOL_2D";
+  }
+
+  if (composite_name == "litert.reshape" ||
+      composite_name == "litert.squeeze" ||
+      composite_name == "litert.expand_dims" ||
+      composite_name == "litert.flatten" ||
+      composite_name == "litert.batch_flatten") {
+    return "RESHAPE";
+  }
+
+  if (composite_name == "litert.permute_dims") {
+    return "TRANSPOSE";
+  }
+
+  if (composite_name == "litert.softmax") {
+    return "SOFTMAX";
+  }
+
+  if (composite_name == "litert.sigmoid") {
+    return "LOGISTIC";
+  }
+
+  if (composite_name == "litert.neg") {
+    return "NEG";
   }
 
   if (composite_name == "litert.relu") {
@@ -82,7 +135,6 @@ std::string MapCompositeToTFLiteBuiltin(const std::string& composite_name) {
 
   return "UNSUPPORTED";
 }
-
 std::string DLDataTypeToTFLiteType(const DLDataType& dtype) {
   if (dtype.code == kDLFloat && dtype.bits == 32 && dtype.lanes == 1) {
     return "FLOAT32";
@@ -303,11 +355,11 @@ bool IsSupportedStaticShapeString(const std::string& shape) {
 void CheckSupportedTensorMeta(
     const LiteRTTensorMeta& meta,
     const std::string& context) {
-  if (meta.dtype != "FLOAT32") {
+  if (meta.dtype != "FLOAT32" && meta.dtype != "INT32") {
     std::ostringstream os;
     os << "[LiteRTCompiler] unsupported tensor dtype in "
        << context
-       << ": expected FLOAT32, got "
+       << ": expected FLOAT32 or INT32, got "
        << meta.dtype;
     throw std::runtime_error(os.str());
   }
@@ -373,12 +425,52 @@ tflite::BuiltinOperator StringToTFLiteBuiltinOperator(const std::string& op_name
     return tflite::BuiltinOperator::ADD;
   }
 
+  if (op_name == "SUB") {
+    return tflite::BuiltinOperator::SUB;
+  }
+
   if (op_name == "MUL") {
     return tflite::BuiltinOperator::MUL;
   }
 
+  if (op_name == "DIV") {
+    return tflite::BuiltinOperator::DIV;
+  }
+
   if (op_name == "BATCH_MATMUL") {
     return tflite::BuiltinOperator::BATCH_MATMUL;
+  }
+
+  if (op_name == "CONV_2D") {
+    return tflite::BuiltinOperator::CONV_2D;
+  }
+
+  if (op_name == "MAX_POOL_2D") {
+    return tflite::BuiltinOperator::MAX_POOL_2D;
+  }
+
+  if (op_name == "AVERAGE_POOL_2D") {
+    return tflite::BuiltinOperator::AVERAGE_POOL_2D;
+  }
+
+  if (op_name == "RESHAPE") {
+    return tflite::BuiltinOperator::RESHAPE;
+  }
+
+  if (op_name == "TRANSPOSE") {
+    return tflite::BuiltinOperator::TRANSPOSE;
+  }
+
+  if (op_name == "SOFTMAX") {
+    return tflite::BuiltinOperator::SOFTMAX;
+  }
+
+  if (op_name == "LOGISTIC") {
+    return tflite::BuiltinOperator::LOGISTIC;
+  }
+
+  if (op_name == "NEG") {
+    return tflite::BuiltinOperator::NEG;
   }
 
   if (op_name == "RELU") {
@@ -390,7 +482,6 @@ tflite::BuiltinOperator StringToTFLiteBuiltinOperator(const std::string& op_name
 
   return tflite::BuiltinOperator::CUSTOM;
 }
-
 struct LiteRTBuiltinOptionsInfo {
   tflite::BuiltinOptions type;
   flatbuffers::Offset<void> options;
@@ -398,7 +489,9 @@ struct LiteRTBuiltinOptionsInfo {
 
 LiteRTBuiltinOptionsInfo CreateBuiltinOptions(
     flatbuffers::FlatBufferBuilder& builder,
-    const std::string& op_name) {
+    const LiteRTOperatorInfo& op) {
+  const std::string& op_name = op.tflite_builtin_name;
+
   if (op_name == "ADD") {
     auto add_options = tflite::CreateAddOptions(
         builder,
@@ -410,6 +503,17 @@ LiteRTBuiltinOptionsInfo CreateBuiltinOptions(
     };
   }
 
+  if (op_name == "SUB") {
+    auto sub_options = tflite::CreateSubOptions(
+        builder,
+        tflite::ActivationFunctionType::NONE);
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::SubOptions,
+        sub_options.Union(),
+    };
+  }
+
   if (op_name == "MUL") {
     auto mul_options = tflite::CreateMulOptions(
         builder,
@@ -418,6 +522,17 @@ LiteRTBuiltinOptionsInfo CreateBuiltinOptions(
     return LiteRTBuiltinOptionsInfo{
         tflite::BuiltinOptions::MulOptions,
         mul_options.Union(),
+    };
+  }
+
+  if (op_name == "DIV") {
+    auto div_options = tflite::CreateDivOptions(
+        builder,
+        tflite::ActivationFunctionType::NONE);
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::DivOptions,
+        div_options.Union(),
     };
   }
 
@@ -435,12 +550,77 @@ LiteRTBuiltinOptionsInfo CreateBuiltinOptions(
     };
   }
 
+  if (op_name == "CONV_2D") {
+    // MVP restriction: NHWC input, OHWI filter, VALID padding,
+    // stride=1, dilation=1, no fused activation.
+    auto conv2d_options = tflite::CreateConv2DOptions(
+        builder,
+        tflite::Padding::VALID,
+        1,  // stride_w
+        1,  // stride_h
+        tflite::ActivationFunctionType::NONE,
+        1,  // dilation_w_factor
+        1   // dilation_h_factor
+    );
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::Conv2DOptions,
+        conv2d_options.Union(),
+    };
+  }
+
+  if (op_name == "MAX_POOL_2D" || op_name == "AVERAGE_POOL_2D") {
+    // MVP restriction: pool_size=(2,2), strides=(2,2), VALID padding,
+    // no fused activation.
+    auto pool2d_options = tflite::CreatePool2DOptions(
+        builder,
+        tflite::Padding::VALID,
+        2,  // stride_w
+        2,  // stride_h
+        2,  // filter_width
+        2,  // filter_height
+        tflite::ActivationFunctionType::NONE);
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::Pool2DOptions,
+        pool2d_options.Union(),
+    };
+  }
+
+  if (op_name == "RESHAPE") {
+    flatbuffers::Offset<flatbuffers::Vector<int32_t>> new_shape;
+    if (!op.int_options.empty()) {
+      new_shape = builder.CreateVector(op.int_options);
+    }
+
+    auto reshape_options = tflite::CreateReshapeOptions(
+        builder,
+        new_shape);
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::ReshapeOptions,
+        reshape_options.Union(),
+    };
+  }
+
+  if (op_name == "SOFTMAX") {
+    auto softmax_options = tflite::CreateSoftmaxOptions(
+        builder,
+        1.0f  // beta
+    );
+
+    return LiteRTBuiltinOptionsInfo{
+        tflite::BuiltinOptions::SoftmaxOptions,
+        softmax_options.Union(),
+    };
+  }
+
+  // RELU, LOGISTIC, NEG, TRANSPOSE currently use BuiltinOptions::NONE.
   return LiteRTBuiltinOptionsInfo{
       tflite::BuiltinOptions::NONE,
       flatbuffers::Offset<void>(),
   };
 }
-
 class LiteRTGraphSerializer : public ExprVisitor {
  public:
   explicit LiteRTGraphSerializer(const ffi::Map<Var, Expr>& bindings)
@@ -483,13 +663,8 @@ class LiteRTGraphSerializer : public ExprVisitor {
 
             int operator_code_index = GetOrCreateOperatorCode(builtin_name);
 
-            std::vector<int> input_tensor_ids;
             std::vector<Expr> primitive_args =
                 GetCompositePrimitiveCallArgs(fn, call_node);
-
-            for (const Expr& arg : primitive_args) {
-              input_tensor_ids.push_back(GetTensorForExpr(arg));
-            }
 
             Expr call_expr = GetRef<Expr>(call_node);
             LiteRTTensorMeta output_meta = GetTensorMetaFromExpr(call_expr);
@@ -503,12 +678,22 @@ class LiteRTGraphSerializer : public ExprVisitor {
 
             tensor_ids_[static_cast<const void*>(call_expr.get())] = output_tensor_id;
 
+            std::vector<int32_t> int_options;
+            std::vector<int> input_tensor_ids =
+                BuildOperatorInputTensors(
+                    builtin_name,
+                    composite_name,
+                    primitive_args,
+                    output_meta,
+                    &int_options);
+
             LiteRTOperatorInfo op{
                 composite_name,
                 builtin_name,
                 operator_code_index,
                 input_tensor_ids,
                 {output_tensor_id},
+                int_options,
             };
 
             operators_.push_back(op);
@@ -650,7 +835,7 @@ class LiteRTGraphSerializer : public ExprVisitor {
       auto outputs = builder.CreateVector(output_tensors);
 
       LiteRTBuiltinOptionsInfo builtin_options =
-          CreateBuiltinOptions(builder, op.tflite_builtin_name);
+          CreateBuiltinOptions(builder, op);
 
       auto operator_offset = tflite::CreateOperator(
           builder,
@@ -923,6 +1108,211 @@ class LiteRTGraphSerializer : public ExprVisitor {
     return tensor_id;
   }
 
+  int CreateBufferFromBytes(std::vector<uint8_t> data) {
+    LiteRTBufferInfo buffer;
+    buffer.data = std::move(data);
+
+    int buffer_index = static_cast<int>(buffers_.size());
+    buffers_.push_back(std::move(buffer));
+    return buffer_index;
+  }
+
+  int CreateConstantTensorFromInt32Vector(
+      const std::string& name,
+      const std::vector<int32_t>& values) {
+    std::vector<uint8_t> bytes(values.size() * sizeof(int32_t));
+    if (!values.empty()) {
+      std::memcpy(bytes.data(), values.data(), bytes.size());
+    }
+
+    int buffer_index = CreateBufferFromBytes(std::move(bytes));
+
+    std::ostringstream shape;
+    shape << "[" << values.size() << "]";
+
+    int tensor_id = CreateTensor(name, shape.str(), "INT32", buffer_index);
+
+    std::cerr << "[LiteRTCompiler] created INT32 constant tensor #"
+              << tensor_id
+              << ", buffer=" << buffer_index
+              << ", shape=" << shape.str()
+              << ", values=";
+    for (size_t i = 0; i < values.size(); ++i) {
+      std::cerr << (i == 0 ? "[" : ", ") << values[i];
+    }
+    std::cerr << "]" << std::endl;
+
+    return tensor_id;
+  }
+
+  int CreateConstantTensorFromFloatVector(
+      const std::string& name,
+      const std::vector<float>& values) {
+    std::vector<uint8_t> bytes(values.size() * sizeof(float));
+    if (!values.empty()) {
+      std::memcpy(bytes.data(), values.data(), bytes.size());
+    }
+
+    int buffer_index = CreateBufferFromBytes(std::move(bytes));
+
+    std::ostringstream shape;
+    shape << "[" << values.size() << "]";
+
+    int tensor_id = CreateTensor(name, shape.str(), "FLOAT32", buffer_index);
+
+    std::cerr << "[LiteRTCompiler] created FLOAT32 constant tensor #"
+              << tensor_id
+              << ", buffer=" << buffer_index
+              << ", shape=" << shape.str()
+              << ", values.size=" << values.size()
+              << std::endl;
+
+    return tensor_id;
+  }
+
+  int CreateZeroBiasTensorForConv2D(const Expr& filter_expr) {
+    LiteRTTensorMeta filter_meta = GetTensorMetaFromExpr(filter_expr);
+    std::vector<int32_t> filter_shape = ParseStaticShapeString(filter_meta.shape);
+
+    // TFLite CONV_2D filter layout is OHWI. Therefore dim[0] is output channels.
+    int32_t output_channels = 1;
+    if (filter_shape.size() == 4 && filter_shape[0] > 0) {
+      output_channels = filter_shape[0];
+    } else {
+      std::cerr << "[LiteRTCompiler] warning: cannot infer CONV_2D output channels"
+                << " from filter shape=" << filter_meta.shape
+                << ", using bias shape [1]" << std::endl;
+    }
+
+    std::vector<float> bias(static_cast<size_t>(output_channels), 0.0f);
+
+    std::ostringstream name;
+    name << "conv2d_zero_bias_" << buffers_.size();
+
+    return CreateConstantTensorFromFloatVector(name.str(), bias);
+  }
+
+  std::vector<int32_t> GetDimsFromMetaOrThrow(
+      const LiteRTTensorMeta& meta,
+      const std::string& context) {
+    std::vector<int32_t> dims = ParseStaticShapeString(meta.shape);
+    if (dims.empty()) {
+      std::ostringstream os;
+      os << "[LiteRTCompiler] cannot get static dims for "
+         << context
+         << ", shape=" << meta.shape;
+      throw std::runtime_error(os.str());
+    }
+    return dims;
+  }
+
+  std::vector<int> BuildOperatorInputTensors(
+      const std::string& builtin_name,
+      const std::string& composite_name,
+      const std::vector<Expr>& primitive_args,
+      const LiteRTTensorMeta& output_meta,
+      std::vector<int32_t>* int_options) {
+    std::vector<int> input_tensor_ids;
+
+    if (builtin_name == "RESHAPE") {
+      if (primitive_args.empty()) {
+        throw std::runtime_error("[LiteRTCompiler] RESHAPE needs at least one input");
+      }
+
+      input_tensor_ids.push_back(GetTensorForExpr(primitive_args[0]));
+
+      std::vector<int32_t> new_shape =
+          GetDimsFromMetaOrThrow(output_meta, "RESHAPE output");
+
+      int shape_tensor_id = CreateConstantTensorFromInt32Vector(
+          "reshape_new_shape_" + std::to_string(buffers_.size()),
+          new_shape);
+
+      input_tensor_ids.push_back(shape_tensor_id);
+      if (int_options != nullptr) {
+        *int_options = new_shape;
+      }
+
+      std::cerr << "[LiteRTCompiler] RESHAPE new_shape=";
+      for (size_t i = 0; i < new_shape.size(); ++i) {
+        std::cerr << (i == 0 ? "[" : ", ") << new_shape[i];
+      }
+      std::cerr << "]" << std::endl;
+
+      return input_tensor_ids;
+    }
+
+    if (builtin_name == "TRANSPOSE") {
+      if (primitive_args.empty()) {
+        throw std::runtime_error("[LiteRTCompiler] TRANSPOSE needs one input");
+      }
+
+      input_tensor_ids.push_back(GetTensorForExpr(primitive_args[0]));
+
+      LiteRTTensorMeta input_meta = GetTensorMetaFromExpr(primitive_args[0]);
+      std::vector<int32_t> input_shape =
+          GetDimsFromMetaOrThrow(input_meta, "TRANSPOSE input");
+
+      // MVP: only support default Relax permute_dims behavior,
+      // which reverses axes when axes is not explicitly provided.
+      std::vector<int32_t> perm;
+      for (int i = static_cast<int>(input_shape.size()) - 1; i >= 0; --i) {
+        perm.push_back(static_cast<int32_t>(i));
+      }
+
+      int perm_tensor_id = CreateConstantTensorFromInt32Vector(
+          "transpose_perm_" + std::to_string(buffers_.size()),
+          perm);
+
+      input_tensor_ids.push_back(perm_tensor_id);
+      return input_tensor_ids;
+    }
+
+    if (builtin_name == "CONV_2D") {
+      if (primitive_args.size() < 2) {
+        throw std::runtime_error("[LiteRTCompiler] CONV_2D needs input and filter");
+      }
+
+      input_tensor_ids.push_back(GetTensorForExpr(primitive_args[0]));
+      input_tensor_ids.push_back(GetTensorForExpr(primitive_args[1]));
+
+      // TFLite CONV_2D expects optional bias as the third input.
+      // This MVP creates a zero bias tensor automatically.
+      input_tensor_ids.push_back(CreateZeroBiasTensorForConv2D(primitive_args[1]));
+
+      std::cerr << "[LiteRTCompiler] CONV_2D MVP assumes NHWC input, OHWI filter,"
+                << " VALID padding, stride=1, dilation=1" << std::endl;
+      return input_tensor_ids;
+    }
+
+    if (builtin_name == "MAX_POOL_2D" ||
+        builtin_name == "AVERAGE_POOL_2D" ||
+        builtin_name == "SOFTMAX" ||
+        builtin_name == "LOGISTIC" ||
+        builtin_name == "NEG" ||
+        builtin_name == "RELU") {
+      if (primitive_args.empty()) {
+        throw std::runtime_error("[LiteRTCompiler] unary op has no input: " +
+                                 builtin_name);
+      }
+
+      input_tensor_ids.push_back(GetTensorForExpr(primitive_args[0]));
+      return input_tensor_ids;
+    }
+
+    // Default path for binary and matmul-like ops.
+    for (const Expr& arg : primitive_args) {
+      input_tensor_ids.push_back(GetTensorForExpr(arg));
+    }
+
+    if (builtin_name == "UNSUPPORTED") {
+      std::cerr << "[LiteRTCompiler] warning: unsupported LiteRT composite op: "
+                << composite_name << std::endl;
+    }
+
+    return input_tensor_ids;
+  }
+
   static void DumpTensorList(const std::vector<int>& tensor_ids) {
     std::cerr << "[";
     for (size_t i = 0; i < tensor_ids.size(); ++i) {
@@ -979,6 +1369,13 @@ ffi::Array<ffi::Module> LiteRTCompiler(
             << "ADD=" << static_cast<int>(tflite::BuiltinOperator::ADD)
             << ", MUL=" << static_cast<int>(tflite::BuiltinOperator::MUL)
             << ", BATCH_MATMUL=" << static_cast<int>(tflite::BuiltinOperator::BATCH_MATMUL)
+            << ", CONV_2D=" << static_cast<int>(tflite::BuiltinOperator::CONV_2D)
+            << ", MAX_POOL_2D=" << static_cast<int>(tflite::BuiltinOperator::MAX_POOL_2D)
+            << ", AVERAGE_POOL_2D=" << static_cast<int>(tflite::BuiltinOperator::AVERAGE_POOL_2D)
+            << ", RESHAPE=" << static_cast<int>(tflite::BuiltinOperator::RESHAPE)
+            << ", TRANSPOSE=" << static_cast<int>(tflite::BuiltinOperator::TRANSPOSE)
+            << ", SOFTMAX=" << static_cast<int>(tflite::BuiltinOperator::SOFTMAX)
+            << ", LOGISTIC=" << static_cast<int>(tflite::BuiltinOperator::LOGISTIC)
             << ", RELU=" << static_cast<int>(tflite::BuiltinOperator::RELU)
             << ", FLOAT32=" << static_cast<int>(tflite::TensorType::FLOAT32)
             << std::endl;

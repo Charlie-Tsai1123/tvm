@@ -4,6 +4,25 @@
 """LiteRT BYOC integration for Relax.
 
 This file defines Relax graph patterns that can be offloaded to LiteRT.
+
+Current MVP operator coverage:
+- relax.add / relax.subtract / relax.multiply / relax.divide
+- relax.matmul
+- relax.nn.relu
+- relax.nn.conv2d
+- relax.nn.max_pool2d / relax.nn.avg_pool2d
+- relax.reshape / relax.squeeze / relax.expand_dims / relax.flatten
+- relax.permute_dims
+- relax.nn.softmax
+- relax.sigmoid
+- relax.negative
+
+Important MVP restrictions are enforced in the C++ codegen:
+- float32 tensors only, except internal int32 shape tensors for reshape/transpose.
+- static shapes only.
+- conv2d assumes NHWC input + OHWI filter + VALID padding + stride=1.
+- pool2d assumes VALID padding + 2x2 filter + stride=2.
+- permute_dims currently supports default axis reversal only.
 """
 
 import tvm
@@ -67,22 +86,103 @@ def _unary_pattern(pattern_name: str, relax_op_name: str):
     return (pattern_name, pattern, {})
 
 
-register_patterns(
-    [
-        # Put constant-specific patterns before generic binary patterns.
-        _binary_const_rhs_pattern("litert.add_const_rhs", "relax.add"),
-        _binary_const_lhs_pattern("litert.add_const_lhs", "relax.add"),
-        _binary_const_rhs_pattern("litert.mul_const_rhs", "relax.multiply"),
-        _binary_const_lhs_pattern("litert.mul_const_lhs", "relax.multiply"),
-        _binary_const_rhs_pattern("litert.matmul_const_rhs", "relax.matmul"),
-        _binary_const_lhs_pattern("litert.matmul_const_lhs", "relax.matmul"),
+def _conv2d_const_rhs_pattern():
+    """Create pattern for conv2d with constant weight.
 
-        _binary_pattern("litert.add", "relax.add"),
-        _binary_pattern("litert.mul", "relax.multiply"),
-        _binary_pattern("litert.matmul", "relax.matmul"),
-        _unary_pattern("litert.relu", "relax.nn.relu"),
-    ]
-)
+    The C++ LiteRT codegen MVP assumes:
+        data_layout="NHWC", kernel_layout="OHWI", out_layout="NHWC",
+        padding=VALID, stride=1, dilation=1.
+    """
+    x = wildcard()
+    w = is_const()
+    pattern = is_op("relax.nn.conv2d")(x, w)
+    return ("litert.conv2d_const_rhs", pattern, {})
+
+
+def _conv2d_pattern():
+    """Create generic conv2d pattern.
+
+    This is useful for early partition testing. In practice, the C++ MVP path
+    is intended for constant weights first.
+    """
+    x = wildcard()
+    w = wildcard()
+    pattern = is_op("relax.nn.conv2d")(x, w)
+    return ("litert.conv2d", pattern, {})
+
+
+def _reshape_like_pattern(pattern_name: str, relax_op_name: str):
+    """Create pattern for reshape-like ops.
+
+    Some reshape-like Relax ops have only one data argument and keep shape/axis
+    info in attrs. Some have shape as an expression argument. For the MVP
+    pattern matcher, wildcarding one input is enough for the common attr-based
+    cases; relax.reshape itself is registered separately as a two-arg pattern.
+    """
+    x = wildcard()
+    pattern = is_op(relax_op_name)(x)
+    return (pattern_name, pattern, {})
+
+
+def _reshape_pattern():
+    x = wildcard()
+    shape = wildcard()
+    pattern = is_op("relax.reshape")(x, shape)
+    return ("litert.reshape", pattern, {})
+
+
+def _append_pattern(patterns, make_pattern):
+    """Append one pattern if the current TVM build knows the op name.
+
+    Different TVM snapshots sometimes rename or remove Relax ops. This keeps
+    the LiteRT contrib module importable while still enabling all known patterns
+    in builds that provide those ops.
+    """
+    try:
+        patterns.append(make_pattern())
+    except Exception as err:  # pragma: no cover - defensive against API drift.
+        print("[LiteRT BYOC] skip pattern:", make_pattern, "reason:", err)
+
+
+_litert_patterns = []
+
+for _make_pattern in [
+    # Put constant-specific patterns before generic patterns.
+    lambda: _binary_const_rhs_pattern("litert.add_const_rhs", "relax.add"),
+    lambda: _binary_const_lhs_pattern("litert.add_const_lhs", "relax.add"),
+    lambda: _binary_const_rhs_pattern("litert.sub_const_rhs", "relax.subtract"),
+    lambda: _binary_const_lhs_pattern("litert.sub_const_lhs", "relax.subtract"),
+    lambda: _binary_const_rhs_pattern("litert.mul_const_rhs", "relax.multiply"),
+    lambda: _binary_const_lhs_pattern("litert.mul_const_lhs", "relax.multiply"),
+    lambda: _binary_const_rhs_pattern("litert.div_const_rhs", "relax.divide"),
+    lambda: _binary_const_lhs_pattern("litert.div_const_lhs", "relax.divide"),
+    lambda: _binary_const_rhs_pattern("litert.matmul_const_rhs", "relax.matmul"),
+    lambda: _binary_const_lhs_pattern("litert.matmul_const_lhs", "relax.matmul"),
+    _conv2d_const_rhs_pattern,
+
+    lambda: _binary_pattern("litert.add", "relax.add"),
+    lambda: _binary_pattern("litert.sub", "relax.subtract"),
+    lambda: _binary_pattern("litert.mul", "relax.multiply"),
+    lambda: _binary_pattern("litert.div", "relax.divide"),
+    lambda: _binary_pattern("litert.matmul", "relax.matmul"),
+    _conv2d_pattern,
+
+    lambda: _unary_pattern("litert.relu", "relax.nn.relu"),
+    lambda: _unary_pattern("litert.max_pool2d", "relax.nn.max_pool2d"),
+    lambda: _unary_pattern("litert.avg_pool2d", "relax.nn.avg_pool2d"),
+    _reshape_pattern,
+    lambda: _reshape_like_pattern("litert.squeeze", "relax.squeeze"),
+    lambda: _reshape_like_pattern("litert.expand_dims", "relax.expand_dims"),
+    lambda: _reshape_like_pattern("litert.flatten", "relax.flatten"),
+    lambda: _reshape_like_pattern("litert.batch_flatten", "relax.nn.batch_flatten"),
+    lambda: _unary_pattern("litert.permute_dims", "relax.permute_dims"),
+    lambda: _unary_pattern("litert.softmax", "relax.nn.softmax"),
+    lambda: _unary_pattern("litert.sigmoid", "relax.sigmoid"),
+    lambda: _unary_pattern("litert.neg", "relax.negative"),
+]:
+    _append_pattern(_litert_patterns, _make_pattern)
+
+register_patterns(_litert_patterns)
 
 
 def _substitute_local_constants(expr, subst_map):
